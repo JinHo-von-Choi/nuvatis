@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Reflection;
 using Microsoft.Data.Sqlite;
 using NuVatis.Cache;
 using NuVatis.Configuration;
@@ -90,7 +91,7 @@ public class SecondLevelCacheTests : IDisposable {
         _cache.RegisterNamespace(CachedNs, new CacheConfig { Size = 100 });
     }
 
-    private NuVatisConfiguration CreateConfig() {
+    private NuVatisConfiguration CreateConfig(ICacheProvider? cache = null) {
         return new NuVatisConfiguration {
             DataSource = new DataSourceConfig {
                 ProviderName     = "Sqlite",
@@ -102,7 +103,7 @@ public class SecondLevelCacheTests : IDisposable {
                 [InsertItem.FullId]      = InsertItem,
                 [SelectWithParam.FullId] = SelectWithParam
             },
-            CacheProvider = _cache
+            CacheProvider = cache ?? _cache
         };
     }
 
@@ -256,6 +257,16 @@ public class SecondLevelCacheTests : IDisposable {
     }
 
     [Fact]
+    public async Task CacheSeparatesSingleAndListResultsAndTheirTypes() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        await using var session = factory.OpenReadOnlySession();
+
+        Assert.Equal(3L, session.SelectOne<long>(SelectCached.FullId));
+        Assert.Equal(3L, Assert.Single(await session.SelectListAsync<long>(SelectCached.FullId)));
+        Assert.Equal(3, await session.SelectOneAsync<int>(SelectCached.FullId));
+    }
+
+    [Fact]
     public void DirectWrite_ForRegisteredIdInvalidatesOnCommit() {
         var factory = new SqlSessionFactory(CreateConfig(), _provider);
         using var read = factory.OpenReadOnlySession();
@@ -269,13 +280,18 @@ public class SecondLevelCacheTests : IDisposable {
         Assert.Equal(4L, read.SelectOne<long>(SelectCached.FullId));
     }
 
-    [Fact]
-    public async Task ReadThatStartedBeforeCommit_DoesNotRepopulateInvalidatedCache() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadThatStartedBeforeCommit_DoesNotRepopulateInvalidatedCache(bool separateProviders) {
         var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        var writerFactory = separateProviders
+            ? new SqlSessionFactory(CreateConfig(new CacheView(_cache)), _provider)
+            : factory;
         var interceptor = new HoldFirstReadAfterExecution();
         factory.AddInterceptor(interceptor);
         await using var reader = factory.OpenReadOnlySession();
-        await using var writer = factory.OpenSession();
+        await using var writer = writerFactory.OpenSession();
         await using var observer = factory.OpenReadOnlySession();
 
         var oldRead = reader.SelectOneAsync<long>(SelectCached.FullId);
@@ -289,6 +305,56 @@ public class SecondLevelCacheTests : IDisposable {
 
         Assert.Equal(3L, await oldRead);
         Assert.Equal(4L, await observer.SelectOneAsync<long>(SelectCached.FullId));
+    }
+
+    private sealed class CacheView(ICacheProvider cache) : ICacheProvider {
+        public object? Get(string namespace_, string cacheKey) => cache.Get(namespace_, cacheKey);
+        public void Put(string namespace_, string cacheKey, object value) => cache.Put(namespace_, cacheKey, value);
+        public void Flush(string namespace_) => cache.Flush(namespace_);
+        public void RegisterNamespace(string namespace_, CacheConfig config) => cache.RegisterNamespace(namespace_, config);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SuccessfulCommitInvalidatesCacheWhenTransactionDisposalFails(bool asynchronous) {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        await using var reader = factory.OpenReadOnlySession();
+        await using var writer = factory.OpenSession();
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+        Assert.Equal(1, writer.Insert(InsertItem.FullId));
+
+        ReplaceTransactionWithDisposalFailure(writer);
+        if (asynchronous) {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => writer.CommitAsync());
+        } else {
+            Assert.Throws<InvalidOperationException>(() => writer.Commit());
+        }
+
+        Assert.Equal(4L, reader.SelectOne<long>(SelectNonCached.FullId));
+        Assert.Equal(4L, reader.SelectOne<long>(SelectCached.FullId));
+    }
+
+    private static void ReplaceTransactionWithDisposalFailure(ISqlSession session) {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var executor = typeof(SqlSession).GetField("_executor", fields)!.GetValue(session);
+        var transaction = typeof(SimpleExecutor).GetField("_transaction", fields)!.GetValue(executor);
+        var innerField = typeof(AdoTransaction).GetField("_transaction", fields)!;
+        var inner = (DbTransaction)innerField.GetValue(transaction)!;
+        innerField.SetValue(transaction, new FailingDisposeTransaction(inner));
+    }
+
+    private sealed class FailingDisposeTransaction(DbTransaction inner) : DbTransaction {
+        protected override DbConnection? DbConnection => inner.Connection;
+        public override System.Data.IsolationLevel IsolationLevel => inner.IsolationLevel;
+        public override void Commit() => inner.Commit();
+        public override void Rollback() => inner.Rollback();
+
+        protected override void Dispose(bool disposing) {
+            if (!disposing) return;
+            inner.Dispose();
+            throw new InvalidOperationException("Transaction disposal failed.");
+        }
     }
 
     [Fact]

@@ -88,6 +88,8 @@ var count = session.SelectOne<long>("Reports.Count");
 
 커밋된 쓰기는 해당 네임스페이스를 무효화한다. 외부 트랜잭션과 등록되지 않은 직접 SQL로 쓰기를 수행했다면 호출자가 커밋 후 `factory.Configuration.InvalidateCache(namespaceName)`을 호출한다. 이 메서드는 캐시를 비우고 커밋 전 조회 결과가 다시 저장되는 것을 막는다.
 
+여러 애플리케이션 인스턴스가 같은 캐시 저장소를 사용할 때 `ICacheProvider`는 `.nuvatis.cache.generation` 키의 문자열 값을 공유해야 한다. `Flush`는 해당 네임스페이스의 결과와 이 키를 함께 비운다.
+
 ## Interceptors
 
 ```csharp

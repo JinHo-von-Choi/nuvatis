@@ -97,6 +97,15 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/Invoke-UnitTests.ps1 -Framework ${{ matrix.tfm }}
 
+      - name: Run and verify provider integration tests
+        shell: pwsh
+        run: |
+          $framework = '${{ matrix.tfm }}'
+          $directory = "./TestResults/$framework/providers"
+          dotnet test tests/NuVatis.Tests/ -c Release --no-build -f $framework --filter 'Category=Testcontainers' --logger 'trx;LogFileName=results.trx' --results-directory $directory
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.github/scripts/Test-Trx.ps1 -Path "$directory/results.trx" -Framework $framework -Assembly NuVatis.Tests -MinimumPassed 9
+
   ##############################################################################
   # Job 2: Pack — 모든 TF 테스트 통과 후 전체 멀티타겟 패키지 생성
   ##############################################################################

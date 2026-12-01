@@ -121,24 +121,30 @@ public sealed class AdoTransaction : ITransaction {
     public DbTransaction? GetDbTransaction() => _transaction;
 
     /// <inheritdoc />
-    public void Commit() {
+    public void Commit() => Commit(null);
+
+    internal void Commit(Action? onCommitted) {
         if (!_ownsConnection) return;
 
         if (_transaction is { } transaction) {
             transaction.Commit();
             _transaction = null;
-            transaction.Dispose();
+            try { onCommitted?.Invoke(); }
+            finally { transaction.Dispose(); }
         }
     }
 
     /// <inheritdoc />
-    public async Task CommitAsync(CancellationToken ct = default) {
+    public Task CommitAsync(CancellationToken ct = default) => CommitAsync(null, ct);
+
+    internal async Task CommitAsync(Action? onCommitted, CancellationToken ct) {
         if (!_ownsConnection) return;
 
         if (_transaction is { } transaction) {
             await transaction.CommitAsync(ct).ConfigureAwait(false);
             _transaction = null;
-            await transaction.DisposeAsync().ConfigureAwait(false);
+            try { onCommitted?.Invoke(); }
+            finally { await transaction.DisposeAsync().ConfigureAwait(false); }
         }
     }
 

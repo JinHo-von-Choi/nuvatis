@@ -193,6 +193,10 @@ public sealed class SimpleExecutor : IExecutor {
     /// <inheritdoc />
     public Task RollbackAsync(CancellationToken ct) => _transaction.RollbackAsync(ct);
 
+    internal void Commit(Action onCommitted) => _transaction.Commit(onCommitted);
+
+    internal Task CommitAsync(Action onCommitted, CancellationToken ct) => _transaction.CommitAsync(onCommitted, ct);
+
     /**
      * Statement timeout > DefaultCommandTimeout > ADO.NET 기본값(30초) 우선순위 적용.
      */

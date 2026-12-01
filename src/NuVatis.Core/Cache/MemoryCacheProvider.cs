@@ -74,6 +74,7 @@ public sealed class MemoryCacheProvider : ICacheProvider, IDisposable {
         private readonly Dictionary<string, LinkedListNode<CacheEntry>>   _map  = new();
         private readonly LinkedList<CacheEntry>                           _list = new();
         private readonly object                                           _lock = new();
+        private object?                                                    _generation;
 
         public NamespaceCache(int maxSize) {
             _maxSize = maxSize > 0 ? maxSize : 1024;
@@ -81,6 +82,7 @@ public sealed class MemoryCacheProvider : ICacheProvider, IDisposable {
 
         public object? Get(string key) {
             lock (_lock) {
+                if (key == SessionCache.GenerationKey) return _generation;
                 if (!_map.TryGetValue(key, out var node)) return null;
                 _list.Remove(node);
                 _list.AddFirst(node);
@@ -90,6 +92,11 @@ public sealed class MemoryCacheProvider : ICacheProvider, IDisposable {
 
         public void Put(string key, object value) {
             lock (_lock) {
+                if (key == SessionCache.GenerationKey) {
+                    _generation = value;
+                    return;
+                }
+
                 if (_map.TryGetValue(key, out var existing)) {
                     _list.Remove(existing);
                     _map.Remove(key);
@@ -110,6 +117,7 @@ public sealed class MemoryCacheProvider : ICacheProvider, IDisposable {
 
         public void Clear() {
             lock (_lock) {
+                _generation = null;
                 _map.Clear();
                 _list.Clear();
             }

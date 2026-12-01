@@ -69,7 +69,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<T?>(statement, parameter, out var cached, out var cacheRead)) return cached;
+            if (TryGetCached<T?>(statement, parameter, list: false, out var cached, out var cacheRead)) return cached;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -92,7 +92,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<T?>(statement, parameter, out var cached, out var cacheRead)) return cached;
+            if (TryGetCached<T?>(statement, parameter, list: false, out var cached, out var cacheRead)) return cached;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -116,7 +116,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<IList<T>>(statement, parameter, out var cached, out var cacheRead)) return cached!;
+            if (TryGetCached<IList<T>>(statement, parameter, list: true, out var cached, out var cacheRead)) return cached!;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -139,7 +139,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<IList<T>>(statement, parameter, out var cached, out var cacheRead)) return cached!;
+            if (TryGetCached<IList<T>>(statement, parameter, list: true, out var cached, out var cacheRead)) return cached!;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -319,8 +319,11 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             if (_batchExecutor is { Count: > 0 }) _batchExecutor.Flush();
-            _executor.Commit();
-            InvalidatePendingCache();
+            if (_executor is SimpleExecutor executor) executor.Commit(InvalidatePendingCache);
+            else {
+                _executor.Commit();
+                InvalidatePendingCache();
+            }
         } finally {
             ReleaseBusy();
         }
@@ -334,8 +337,12 @@ public sealed class SqlSession : ISqlSession {
             if (_batchExecutor is { Count: > 0 }) {
                 await _batchExecutor.FlushAsync(ct).ConfigureAwait(false);
             }
-            await _executor.CommitAsync(ct).ConfigureAwait(false);
-            InvalidatePendingCache();
+            if (_executor is SimpleExecutor executor) {
+                await executor.CommitAsync(InvalidatePendingCache, ct).ConfigureAwait(false);
+            } else {
+                await _executor.CommitAsync(ct).ConfigureAwait(false);
+                InvalidatePendingCache();
+            }
         } finally {
             ReleaseBusy();
         }
@@ -712,13 +719,13 @@ public sealed class SqlSession : ISqlSession {
     }
 #pragma warning restore IL2026
 
-    private bool TryGetCached<T>(MappedStatement statement, object? parameter, out T? result,
+    private bool TryGetCached<T>(MappedStatement statement, object? parameter, bool list, out T? result,
         out SessionCache.Read? read) {
         result = default;
         read = null;
         if (!_autoCommit || !statement.UseCache || _configuration.CacheProvider is not { } cache) return false;
 
-        var key = CacheKey.Generate(statement.FullId, parameter);
+        var key = $"{(list ? "list" : "one")}:{typeof(T).AssemblyQualifiedName}:{CacheKey.Generate(statement.FullId, parameter)}";
         read = SessionCache.For(cache).Get(cache, statement.Namespace, key, out var cached);
         if (cached is null) return false;
 
