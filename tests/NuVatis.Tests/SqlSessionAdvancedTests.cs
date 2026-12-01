@@ -55,6 +55,105 @@ public class SqlSessionAdvancedTests : IDisposable {
         SqlSource = "SELECT name FROM adv_test; SELECT COUNT(*) FROM adv_test"
     };
 
+    [Theory]
+    [InlineData(SelectKeyOrder.Before, false)]
+    [InlineData(SelectKeyOrder.Before, true)]
+    [InlineData(SelectKeyOrder.After, false)]
+    [InlineData(SelectKeyOrder.After, true)]
+    public async Task SelectKeyMatchesPersistedId(SelectKeyOrder order, bool asynchronous) {
+        var statement = new MappedStatement {
+            Id = "Keyed", Namespace = "Adv", Type = StatementType.Insert,
+            SqlSource = order == SelectKeyOrder.Before
+                ? "INSERT INTO adv_test (id, name) VALUES (#{Id}, #{Name})"
+                : InsertStmt.SqlSource,
+            SelectKey = new SelectKeyConfig {
+                KeyProperty = nameof(KeyedEntry.Id), Order = order,
+                Sql = order == SelectKeyOrder.Before ? "SELECT -123" : "SELECT last_insert_rowid()"
+            }
+        };
+        _factory.Configuration.Statements.Add(statement.FullId, statement);
+        var entry = new KeyedEntry { Name = Guid.NewGuid().ToString("N") };
+        await using (var session = _factory.OpenSession()) {
+            Assert.Equal(1, asynchronous
+                ? await session.InsertAsync(statement.FullId, entry)
+                : session.Insert(statement.FullId, entry));
+            await session.CommitAsync();
+        }
+
+        using var command = _keepAlive.CreateCommand();
+        command.CommandText = "SELECT id FROM adv_test WHERE name = @name";
+        command.Parameters.AddWithValue("@name", entry.Name);
+        Assert.NotNull(entry.Id);
+        Assert.Equal(entry.Id.Value, Assert.IsType<long>(command.ExecuteScalar()));
+    }
+
+    [Fact]
+    public async Task SelectKeyRejectsInvalidPropertyBeforeExecutingInsert() {
+        using var session = _factory.OpenSession(autoCommit: true);
+        var before = session.SelectOne<long>(CountStmt.FullId);
+        var parameter = new { Id = 123, Name = "Invalid selectKey" };
+        foreach (var order in new[] { SelectKeyOrder.Before, SelectKeyOrder.After }) {
+            foreach (var property in new[] { "MissingId", "Id" }) {
+                var statement = new MappedStatement {
+                    Id = $"Invalid{order}{property}", Namespace = "Adv", Type = StatementType.Insert,
+                    SqlSource = InsertStmt.SqlSource,
+                    SelectKey = new SelectKeyConfig { KeyProperty = property, Order = order, Sql = "SELECT 99" }
+                };
+                _factory.Configuration.Statements.Add(statement.FullId, statement);
+                Assert.Contains(property, Assert.Throws<InvalidOperationException>(() => session.Insert(statement.FullId, parameter)).Message);
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => session.InsertAsync(statement.FullId, parameter));
+                Assert.Contains(property, error.Message);
+            }
+        }
+        Assert.Equal(before, await session.SelectOneAsync<long>(CountStmt.FullId));
+    }
+
+    [Fact]
+    public async Task ReadOnlySessionRejectsWritesAndRemainsUsable() {
+        var counter = new CountingInterceptor();
+        _factory.AddInterceptor(counter);
+        using var read = _factory.OpenReadOnlySession();
+        var parameter = new { Name = Guid.NewGuid().ToString("N") };
+        var before = read.SelectOne<long>(CountStmt.FullId);
+        var beforeCalls = counter.Count;
+
+        Assert.Throws<InvalidOperationException>(() => read.Insert(InsertStmt.FullId, parameter));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => read.UpdateAsync(InsertStmt.FullId, parameter));
+        Assert.Throws<InvalidOperationException>(() => read.Delete(InsertStmt.FullId, parameter));
+        Assert.Throws<InvalidOperationException>(() => read.ExecuteSql("Adv.Raw", "UPDATE adv_test SET name = 'changed'", []));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            read.ExecuteSqlAsync("Adv.Raw", "DELETE FROM adv_test", []));
+        Assert.Throws<InvalidOperationException>(() => read.SelectOne<long>(InsertStmt.FullId, parameter));
+        Assert.Throws<InvalidOperationException>(() =>
+            read.SelectOneSql(InsertStmt.FullId, "SELECT 1", [], r => r.GetInt64(0)));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => {
+            await foreach (var _ in read.SelectStream<long>(InsertStmt.FullId, parameter)) { }
+        });
+
+        Assert.Equal(beforeCalls, counter.Count);
+        Assert.Equal(before, await read.SelectOneAsync<long>(CountStmt.FullId));
+        using var write = _factory.OpenSession(autoCommit: true);
+        Assert.Equal(1, write.Insert(InsertStmt.FullId, parameter));
+        Assert.Equal(before + 1, read.SelectOne<long>(CountStmt.FullId));
+    }
+
+    private sealed class KeyedEntry {
+        public long? Id { get; set; }
+        public string Name { get; init; } = "";
+    }
+
+    private sealed class CountingInterceptor : NuVatis.Interceptor.ISqlInterceptor {
+        public int Count { get; private set; }
+        public void BeforeExecute(NuVatis.Interceptor.InterceptorContext context) => Count++;
+        public void AfterExecute(NuVatis.Interceptor.InterceptorContext context) { }
+        public Task BeforeExecuteAsync(NuVatis.Interceptor.InterceptorContext context, CancellationToken ct) {
+            BeforeExecute(context);
+            return Task.CompletedTask;
+        }
+        public Task AfterExecuteAsync(NuVatis.Interceptor.InterceptorContext context, CancellationToken ct) =>
+            Task.CompletedTask;
+    }
+
     public SqlSessionAdvancedTests() {
         var connStr = "Data Source=AdvTests;Mode=Memory;Cache=Shared";
         _keepAlive  = new SqliteConnection(connStr);

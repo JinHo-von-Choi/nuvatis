@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 
 namespace NuVatis.Cache;
 
@@ -12,7 +13,8 @@ internal sealed class SessionCache {
 
     internal static SessionCache For(ICacheProvider provider) => Providers.GetValue(provider, _ => new());
 
-    internal Read? Get(ICacheProvider provider, string namespaceName, string key, out object? value) {
+    internal Read? Get(ICacheProvider provider, string namespaceName, string key, out object? value,
+        ILogger? logger = null) {
         value = null;
         if (namespaceName.StartsWith(GenerationNamespacePrefix, StringComparison.Ordinal)) return null;
 
@@ -28,8 +30,9 @@ internal sealed class SessionCache {
                 // An overlapping write can only publish into the generation it originally read.
                 var storageKey = $"{generation}:{key}";
                 value = provider.Get(namespaceName, storageKey);
-                return value is null ? new Read(provider, state, namespaceName, storageKey, generation) : null;
-            } catch {
+                return value is null ? new Read(provider, state, namespaceName, storageKey, generation, logger) : null;
+            } catch (Exception error) {
+                logger?.LogDebug("Second-level cache read failed ({ErrorType}).", error.GetType().Name);
                 return null;
             }
         }
@@ -63,7 +66,8 @@ internal sealed class SessionCache {
         return generation;
     }
 
-    internal readonly record struct Read(ICacheProvider Provider, NamespaceState State, string NamespaceName, string Key, string Generation) {
+    internal readonly record struct Read(ICacheProvider Provider, NamespaceState State, string NamespaceName,
+        string Key, string Generation, ILogger? Logger) {
         internal void Put(object value) {
             lock (State) {
                 if (State.Disabled) return;
@@ -71,8 +75,8 @@ internal sealed class SessionCache {
                 try {
                     var generation = Provider.Get(State.GenerationNamespace, GenerationKey) as string;
                     if (generation == Generation) Provider.Put(NamespaceName, Key, value);
-                } catch {
-                    // The database query has already completed.
+                } catch (Exception error) {
+                    Logger?.LogDebug("Second-level cache write failed ({ErrorType}).", error.GetType().Name);
                 }
             }
         }

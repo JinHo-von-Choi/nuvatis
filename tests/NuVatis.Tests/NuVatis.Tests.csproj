@@ -18,6 +18,9 @@
     <ProjectReference Include="../../src/NuVatis.Oracle/NuVatis.Oracle.csproj" />
     <ProjectReference Include="../../src/NuVatis.Extensions.OpenTelemetry/NuVatis.Extensions.OpenTelemetry.csproj" />
     <ProjectReference Include="../../src/NuVatis.Extensions.DependencyInjection/NuVatis.Extensions.DependencyInjection.csproj" />
+    <ProjectReference Include="../../src/NuVatis.Generators/NuVatis.Generators.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <AdditionalFiles Include="E2E/GeneratedE2EMapper.xml" />
   </ItemGroup>
 
   <!-- TF 버전에 무관한 패키지 -->

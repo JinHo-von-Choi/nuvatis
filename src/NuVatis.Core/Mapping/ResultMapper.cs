@@ -57,28 +57,35 @@ public sealed class ResultMapper {
             throw new KeyNotFoundException($"ResultMap '{resultMapId}'을 찾을 수 없습니다.");
 
         var results    = new List<T>();
-        var idMappings = def.Mappings.Where(m => m.IsId).ToList();
+        var idMappings = def.Mappings.Where(m => m.IsId).ToArray();
 
-        if (def.Collections.Count == 0 || idMappings.Count == 0) {
+        if (def.Collections.Count == 0 || idMappings.Length == 0) {
             while (reader.Read()) {
                 results.Add(MapRow<T>(reader, resultMapId));
             }
             return results;
         }
 
-        var lookup = new Dictionary<object, T>();
+        var collections = new List<CollectionResultMap>();
+        foreach (var collection in def.Collections) {
+            if (collection.ResultMapId is { } id && _resultMaps.TryGetValue(id, out var child)) {
+                collections.Add(new CollectionResultMap(collection, child, child.Mappings.Where(m => m.IsId).ToArray()));
+            }
+        }
+
+        var lookup = new Dictionary<ResultIdentity, (T Item, HashSet<ResultIdentity>?[] ChildKeys)>();
         while (reader.Read()) {
-            var id = GetIdKey(reader, idMappings, null);
+            var id = GetIdKey(reader, idMappings, null, requireAll: idMappings.Length == 1);
             if (id is null) continue;
 
             if (!lookup.TryGetValue(id, out var root)) {
-                root       = MapRow<T>(reader, resultMapId);
+                root       = (MapRow<T>(reader, resultMapId), new HashSet<ResultIdentity>?[collections.Count]);
                 lookup[id] = root;
-                results.Add(root);
+                results.Add(root.Item);
             }
 
-            foreach (var coll in def.Collections) {
-                ProcessCollection(reader, coll, root!);
+            for (var index = 0; index < collections.Count; index++) {
+                ProcessCollection(reader, collections[index], root.Item!, ref root.ChildKeys[index]);
             }
         }
 
@@ -98,11 +105,7 @@ public sealed class ResultMapper {
 
         foreach (var mapping in def.Mappings) {
             var colName = (columnPrefix ?? "") + mapping.Column;
-            int ordinal;
-            // GetOrdinal은 컬럼 미존재 시 IndexOutOfRangeException — optional 매핑이므로 건너뜀
-            try { ordinal = reader.GetOrdinal(colName); } catch (IndexOutOfRangeException) { continue; }
-
-            if (!reader.IsDBNull(ordinal)) {
+            if (FindOrdinal(reader, colName) is int ordinal && !reader.IsDBNull(ordinal)) {
                 var val  = reader.GetValue(ordinal);
                 var prop = props.FirstOrDefault(p => p.Name == mapping.Property);
                 if (prop is { CanWrite: true }) {
@@ -131,12 +134,17 @@ public sealed class ResultMapper {
 #pragma warning disable IL2070, IL2067, IL3050 // 호출자(MapRow<T>)가 RequiresUnreferencedCode/RequiresDynamicCode 보장
     private void ProcessCollection(
         DbDataReader reader,
-        CollectionMapping mapping,
-        object root) {
+        CollectionResultMap collectionMap,
+        object root,
+        ref HashSet<ResultIdentity>? seen) {
 
-        if (string.IsNullOrEmpty(mapping.ResultMapId)
-            || !_resultMaps.TryGetValue(mapping.ResultMapId, out var def))
+        var (mapping, def, idMappings) = collectionMap;
+        if (idMappings.Length > 0) {
+            var id = GetIdKey(reader, idMappings, mapping.ColumnPrefix, requireAll: true);
+            if (id is null || !(seen ??= new()).Add(id)) return;
+        } else if (!def.Mappings.Any(m => GetColumnValue(reader, m, mapping.ColumnPrefix) is not (null or DBNull))) {
             return;
+        }
 
         var rootProps  = _propertyCache.GetOrAdd(root.GetType(),
             t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
@@ -158,24 +166,39 @@ public sealed class ResultMapper {
     }
 #pragma warning restore IL2070, IL2067
 
-    private object? GetIdKey(DbDataReader reader, List<ResultMapping> idMappings, string? prefix) {
-        if (idMappings.Count == 0) return null;
+    private static readonly object MissingIdColumn = new();
 
-        if (idMappings.Count == 1) {
-            int ord;
-            // ID 컬럼 미존재 시 null 반환 — resultMap에 정의된 컬럼이 SELECT에 없을 수 있음
-            try { ord = reader.GetOrdinal((prefix ?? "") + idMappings[0].Column); }
-            catch (IndexOutOfRangeException) { return null; }
-            return reader.IsDBNull(ord) ? null : reader.GetValue(ord);
+    private static ResultIdentity? GetIdKey(
+        DbDataReader reader, ResultMapping[] idMappings, string? prefix, bool requireAll) {
+        var parts = new object[idMappings.Length];
+        for (var index = 0; index < idMappings.Length; index++) {
+            var value = GetColumnValue(reader, idMappings[index], prefix);
+            if (requireAll && value is (null or DBNull)) return null;
+            parts[index] = value is byte[] bytes ? bytes.ToArray() : value ?? MissingIdColumn;
         }
+        return new ResultIdentity(parts);
+    }
 
-        return string.Join("|", idMappings.Select(m => {
-            int ord;
-            // 복합 ID의 개별 컬럼 미존재 시 "MISSING" 마커 — 전체 키 구성에는 영향 없음
-            try { ord = reader.GetOrdinal((prefix ?? "") + m.Column); }
-            catch (IndexOutOfRangeException) { return "MISSING"; }
-            return reader.IsDBNull(ord) ? "NULL" : reader.GetValue(ord).ToString();
-        }));
+    private static object? GetColumnValue(DbDataReader reader, ResultMapping mapping, string? prefix) {
+        if (FindOrdinal(reader, prefix + mapping.Column) is not int ordinal) return null;
+        return reader.IsDBNull(ordinal) ? DBNull.Value : reader.GetValue(ordinal);
+    }
+
+    private static int? FindOrdinal(DbDataReader reader, string columnName) {
+        try { return reader.GetOrdinal(columnName); }
+        catch (Exception error) when (error is IndexOutOfRangeException or ArgumentOutOfRangeException) { return null; }
+    }
+
+    private sealed record CollectionResultMap(CollectionMapping Mapping, ResultMapDefinition Definition, ResultMapping[] IdMappings);
+
+    private sealed class ResultIdentity(object[] parts) : IEquatable<ResultIdentity> {
+        private readonly object[] _parts = parts;
+
+        public bool Equals(ResultIdentity? other) =>
+            other is not null && StructuralComparisons.StructuralEqualityComparer.Equals(_parts, other._parts);
+
+        public override bool Equals(object? obj) => Equals(obj as ResultIdentity);
+        public override int GetHashCode() => StructuralComparisons.StructuralEqualityComparer.GetHashCode(_parts);
     }
 
     private static object? ConvertValue(object val, Type targetType) {

@@ -1,0 +1,25 @@
+<mapper namespace="NuVatis.Tests.E2E.IGeneratedE2EMapper">
+  <insert id="InsertBefore">
+    <selectKey keyProperty="Id" order="Before" resultType="byte">SELECT 100 + #{Seed}</selectKey>
+    INSERT INTO generated_entries (id, seed) VALUES (#{Id}, #{Seed})
+  </insert>
+  <insert id="InsertAfter">
+    <selectKey keyProperty="Id" order="After">SELECT last_insert_rowid()</selectKey>
+    INSERT INTO generated_entries (seed) VALUES (#{Seed})
+  </insert>
+  <select id="FindId">
+    SELECT id FROM generated_entries WHERE seed = #{Seed}
+  </select>
+  <select id="OracleScalar">
+    SELECT #{Seed} FROM DUAL
+  </select>
+  <select id="OracleCount">
+    SELECT COUNT(*) FROM NUVATIS_GENERATED_ENTRIES WHERE ID IN
+    <foreach collection="Ids" item="entryId" open="(" separator="," close=")">
+      #{entryId}
+    </foreach>
+  </select>
+  <insert id="OracleInsert">
+    INSERT INTO NUVATIS_GENERATED_ENTRIES (ID) VALUES (#{Seed})
+  </insert>
+</mapper>

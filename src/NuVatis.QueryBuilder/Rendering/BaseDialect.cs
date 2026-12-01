@@ -57,7 +57,7 @@ public abstract class BaseDialect : ISqlDialect {
         if (q.OrderByFields.Count > 0) {
             sb.Append(" ORDER BY ");
             sb.Append(string.Join(", ", q.OrderByFields.Select(s =>
-                $"{QuoteIdentifier(s.Field.ColumnName)} {(s.Order == SortOrder.Asc ? "ASC" : "DESC")}")));
+                $"{RenderFieldExpr(s.Field)} {(s.Order == SortOrder.Asc ? "ASC" : "DESC")}")));
         }
 
         if (q.LimitValue.HasValue)
@@ -140,12 +140,24 @@ public abstract class BaseDialect : ISqlDialect {
 
     private string RenderFieldExpr(FieldNode f) =>
         f is AggregateFieldBase af
-            ? $"{af.FunctionName}({(af.ColumnName == "*" ? "*" : QuoteIdentifier(af.ColumnName))})"
-            : QuoteIdentifier(f.ColumnName);
+            ? $"{af.FunctionName}({RenderAggregateColumn(af.ColumnName)})"
+            : f.Table?.Alias is { } alias
+                ? $"{QuoteIdentifier(alias)}.{QuoteIdentifier(f.ColumnName)}"
+                : QuoteIdentifier(f.ColumnName);
+
+    private string RenderAggregateColumn(string column) {
+        if (column == "*") return column;
+        var separator = column.IndexOf('.');
+        return separator > 0 && separator < column.Length - 1 && separator == column.LastIndexOf('.')
+            ? $"{QuoteIdentifier(column[..separator])}.{QuoteIdentifier(column[(separator + 1)..])}"
+            : QuoteIdentifier(column);
+    }
+
+    internal virtual string TableAliasSeparator => " AS ";
 
     private void AppendTable(StringBuilder sb, TableNode t) {
         sb.Append($"{QuoteIdentifier(t.Schema)}.{QuoteIdentifier(t.Name)}");
-        if (t.Alias != null) sb.Append($" AS {QuoteIdentifier(t.Alias)}");
+        if (t.Alias != null) sb.Append($"{TableAliasSeparator}{QuoteIdentifier(t.Alias)}");
     }
 
     protected void AppendCondition(StringBuilder sb, ConditionNode cond, List<object?> pars) {
@@ -158,10 +170,10 @@ public abstract class BaseDialect : ISqlDialect {
                 sb.Append($"{RenderFieldExpr(b.Field)} {b.Operator} {Placeholder(pars.Count - 1)}");
                 break;
             case IsNullCondition n:
-                sb.Append($"{QuoteIdentifier(n.Field.ColumnName)} {(n.Negated ? "IS NOT NULL" : "IS NULL")}");
+                sb.Append($"{RenderFieldExpr(n.Field)} {(n.Negated ? "IS NOT NULL" : "IS NULL")}");
                 break;
             case InCondition ic:
-                sb.Append(QuoteIdentifier(ic.Field.ColumnName));
+                sb.Append(RenderFieldExpr(ic.Field));
                 sb.Append(" IN (");
                 for (int i = 0; i < ic.Values.Count; i++) {
                     if (i > 0) sb.Append(", ");

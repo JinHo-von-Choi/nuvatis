@@ -6,6 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $feed = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $sample = Join-Path $PSScriptRoot '../../samples/NuVatis.Sample'
+[xml] $versions = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../Directory.Packages.props') -Raw
+$dapperVersion = ($versions.SelectSingleNode("/Project/ItemGroup/PackageVersion[@Include='Dapper']")).Version
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("nuvatis-consumer-" + [guid]::NewGuid())
 New-Item -Path $work -ItemType Directory | Out-Null
 
@@ -39,6 +41,7 @@ try {
     <PackageReference Include="NuVatis.Core" Version="[$Version]" />
     <PackageReference Include="NuVatis.Testing" Version="[$Version]" />
     <PackageReference Include="NuVatis.Generators" Version="[$Version]" />
+    <PackageReference Include="Dapper" Version="$dapperVersion" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.*" />
     <AdditionalFiles Include="Reports/RevenueMapper.xml" />
   </ItemGroup>

@@ -1,9 +1,14 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using Dapper;
 using Microsoft.Data.Sqlite;
 using NuVatis.Attributes;
+using NuVatis.Cache;
 using NuVatis.Configuration;
 using NuVatis.Session;
+using NuVatis.Statement;
 
 namespace NuVatis.Sample;
 
@@ -27,14 +32,18 @@ internal static class ComplexQuerySample {
     private const int CustomerCount = 1_200;
     private const int OrderCount = 30_000;
 
-    internal static void Run() {
+    internal static void Run(string? reportPath = null) {
         const string connectionString = "Data Source=RevenueSample;Mode=Memory;Cache=Shared";
         using var connection = new SqliteConnection(connectionString);
         connection.Open();
         Seed(connection);
 
+        using var cache = new MemoryCacheProvider();
+        cache.RegisterNamespace("ReportBenchmark", new CacheConfig());
+        var observedCache = new BenchmarkCache(cache);
         var config = new NuVatisConfiguration {
-            DataSource = new DataSourceConfig { ProviderName = "Sqlite", ConnectionString = connectionString }
+            DataSource = new DataSourceConfig { ProviderName = "Sqlite", ConnectionString = connectionString },
+            CacheProvider = observedCache
         };
         NuVatisMapperRegistry.RegisterXmlStatements(config.Statements);
         var factory = new SqlSessionFactory(config, new global::SqliteProvider());
@@ -45,39 +54,82 @@ internal static class ComplexQuerySample {
         var mapper = session.GetMapper<IRevenueMapper>();
         var filter = new RevenueFilter(180);
 
-        var statement = config.Statements[$"{typeof(IRevenueMapper).FullName}.FindTopCustomers"];
-        var sql = statement.SqlSource.Replace("#{MinimumDay}", "@minimumDay", StringComparison.Ordinal);
-        List<RevenueRow> QueryAdo() => ReadWithAdo(connection, sql, filter.MinimumDay);
-        IList<RevenueRow> QueryNuVatis() => mapper.FindTopCustomers(filter);
-        var expected = QueryAdo();
-        if (expected.Count != 60 || !expected.SequenceEqual(QueryNuVatis())) {
-            throw new InvalidOperationException("The report rows differ between NuVatis and ADO.NET.");
+        var statementId = $"{typeof(IRevenueMapper).FullName}.FindTopCustomers";
+        var sql = config.Statements[statementId].SqlSource.Replace("#{MinimumDay}", "@minimumDay", StringComparison.Ordinal);
+        DefaultTypeMap.MatchNamesWithUnderscores = true;
+        var complex = new QueryPath<IList<RevenueRow>>[] {
+            new("ADO.NET", () => ReadWithAdo(connection, sql, filter.MinimumDay)),
+            new("Dapper", () => connection.Query<RevenueRow>(sql, new { minimumDay = filter.MinimumDay }).AsList()),
+            new("NuVatis XML", () => mapper.FindTopCustomers(filter)),
+            new("NuVatis registered", () => session.SelectList<RevenueRow>(statementId, filter))
+        };
+        var expected = complex[0].Query();
+        if (expected.Count != 60 || complex.Any(path => !expected.SequenceEqual(path.Query()))) {
+            throw new InvalidOperationException("The complex report rows differ across query paths.");
         }
 
-        for (var i = 0; i < 4; i++) {
-            QueryAdo();
-            QueryNuVatis();
+        const long customerId = 301;
+        const string lookupSql = "SELECT id FROM customer WHERE id = @id";
+        foreach (var (id, cached) in new[] { ("Lookup", false), ("CachedLookup", true) }) {
+            var statement = new MappedStatement {
+                Id = id, Namespace = "ReportBenchmark", Type = StatementType.Select,
+                SqlSource = "SELECT id FROM customer WHERE id = #{id}", UseCache = cached
+            };
+            config.Statements.Add(statement.FullId, statement);
+        }
+        var lookup = new QueryPath<long>[] {
+            new("ADO.NET", () => ReadIdWithAdo(connection, lookupSql, customerId)),
+            new("Dapper", () => connection.QuerySingle<long>(lookupSql, new { id = customerId })),
+            new("NuVatis registered", () => session.SelectOne<long>("ReportBenchmark.Lookup", new { id = customerId })),
+            new("NuVatis cached", () => session.SelectOne<long>("ReportBenchmark.CachedLookup", new { id = customerId }),
+                () => observedCache.LookupHits)
+        };
+        if (lookup.Any(path => path.Query() != customerId)) {
+            throw new InvalidOperationException("The customer lookup differs across query paths.");
         }
 
-        var ado = new Measurement[Iterations];
-        var nuvatis = new Measurement[Iterations];
-        for (var i = 0; i < Iterations; i++) {
-            if (i % 2 == 0) {
-                ado[i] = Measure(QueryAdo);
-                nuvatis[i] = Measure(QueryNuVatis);
-            } else {
-                nuvatis[i] = Measure(QueryNuVatis);
-                ado[i] = Measure(QueryAdo);
-            }
-        }
-
+        var results = RunMeasurements("complex-report", complex)
+            .Concat(RunMeasurements("customer-lookup", lookup)).ToArray();
         Console.WriteLine(FormattableString.Invariant(
             $"os={RuntimeInformation.OSDescription}, runtime={RuntimeInformation.FrameworkDescription}, sqlite={connection.ServerVersion}"));
         Console.WriteLine(FormattableString.Invariant(
             $"customers={CustomerCount}, orders={OrderCount}, lines={OrderCount * 4}, returned={expected.Count}, iterations={Iterations}"));
-        Console.WriteLine("path,p50_ms,p95_ms,median_managed_bytes");
-        Print("ADO.NET", ado);
-        Print("NuVatis XML", nuvatis);
+        Console.WriteLine("workload,path,p50_ms,p95_ms,median_managed_bytes,cache_hits");
+        foreach (var result in results) {
+            Console.WriteLine(FormattableString.Invariant(
+                $"{result.Workload},{result.Path},{result.P50Milliseconds:F3},{result.P95Milliseconds:F3},{result.MedianBytes},{result.CacheHits}"));
+        }
+
+        if (reportPath is not null) {
+            var assembly = typeof(ComplexQuerySample).Assembly;
+            var report = new {
+                Schema = 2,
+                Revision = Environment.GetEnvironmentVariable("NUVATIS_BENCHMARK_REVISION")
+                    ?? assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+                Environment = new {
+                    OS = RuntimeInformation.OSDescription,
+                    Runtime = RuntimeInformation.FrameworkDescription,
+                    Sdk = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                        .FirstOrDefault(attribute => attribute.Key == "DotNetSdkVersion")?.Value,
+                    Architecture = RuntimeInformation.ProcessArchitecture.ToString(),
+                    LogicalProcessors = Environment.ProcessorCount,
+                    Sqlite = connection.ServerVersion,
+                    Dapper = typeof(SqlMapper).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                },
+                Dataset = new { Customers = CustomerCount, Orders = OrderCount, Lines = OrderCount * 4, ReturnedRows = expected.Count },
+                Iterations,
+                ResultsEqual = true,
+                Measurements = results
+            };
+            File.WriteAllText(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+        }
+    }
+
+    private static long ReadIdWithAdo(SqliteConnection connection, string sql, long id) {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("@id", id);
+        return (long)command.ExecuteScalar()!;
     }
 
     private static List<RevenueRow> ReadWithAdo(SqliteConnection connection, string sql, int minimumDay) {
@@ -106,11 +158,31 @@ internal static class ComplexQuerySample {
             GC.GetAllocatedBytesForCurrentThread() - allocated);
     }
 
-    private static void Print(string path, Measurement[] samples) {
-        var durations = samples.Select(sample => sample.Milliseconds).Order().ToArray();
-        var allocated = samples.Select(sample => sample.Bytes).Order().ToArray();
-        Console.WriteLine(FormattableString.Invariant(
-            $"{path},{durations[Iterations / 2]:F3},{durations[(int)Math.Ceiling(Iterations * 0.95) - 1]:F3},{allocated[Iterations / 2]}"));
+    private static IEnumerable<PathSummary> RunMeasurements<T>(string workload, QueryPath<T>[] paths) {
+        var samples = paths.Select(_ => new Measurement[Iterations]).ToArray();
+        for (var warmup = 0; warmup < 4; warmup++) {
+            foreach (var path in paths) path.Query();
+        }
+        var cacheHits = new int[paths.Length];
+        for (var iteration = 0; iteration < Iterations; iteration++) {
+            for (var offset = 0; offset < paths.Length; offset++) {
+                var index = (iteration + offset) % paths.Length;
+                var path = paths[index];
+                var hitsBefore = path.ReadCacheHits?.Invoke();
+                samples[index][iteration] = Measure(path.Query);
+                if (hitsBefore is int before) {
+                    var hits = path.ReadCacheHits!() - before;
+                    if (hits != 1) throw new InvalidOperationException($"The measured cache lookup for {path.Name} did not produce one hit.");
+                    cacheHits[index] += hits;
+                }
+            }
+        }
+        for (var index = 0; index < paths.Length; index++) {
+            var durations = samples[index].Select(sample => sample.Milliseconds).Order().ToArray();
+            var allocated = samples[index].Select(sample => sample.Bytes).Order().ToArray();
+            yield return new PathSummary(workload, paths[index].Name, paths[index].ReadCacheHits is not null,
+                durations[Iterations / 2], durations[(int)Math.Ceiling(Iterations * 0.95) - 1], allocated[Iterations / 2], cacheHits[index]);
+        }
     }
 
     private static void Seed(SqliteConnection connection) {
@@ -146,5 +218,22 @@ internal static class ComplexQuerySample {
         transaction.Commit();
     }
 
+    private sealed class BenchmarkCache(ICacheProvider inner) : ICacheProvider {
+        public int LookupHits { get; private set; }
+
+        public object? Get(string namespace_, string cacheKey) {
+            var value = inner.Get(namespace_, cacheKey);
+            if (namespace_ == "ReportBenchmark" && value is long) LookupHits++;
+            return value;
+        }
+
+        public void Put(string namespace_, string cacheKey, object value) => inner.Put(namespace_, cacheKey, value);
+        public void Flush(string namespace_) => inner.Flush(namespace_);
+        public void RegisterNamespace(string namespace_, CacheConfig config) => inner.RegisterNamespace(namespace_, config);
+    }
+
+    private sealed record QueryPath<T>(string Name, Func<T> Query, Func<int>? ReadCacheHits = null);
+    private sealed record PathSummary(string Workload, string Path, bool CacheEnabled,
+        double P50Milliseconds, double P95Milliseconds, long MedianBytes, int CacheHits);
     private readonly record struct Measurement(double Milliseconds, long Bytes);
 }

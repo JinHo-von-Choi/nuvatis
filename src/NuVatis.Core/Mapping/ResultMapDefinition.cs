@@ -1,7 +1,7 @@
 namespace NuVatis.Mapping;
 
 /**
- * <resultMap> 요소 전체를 표현하는 모델.
+ * &lt;resultMap&gt; 요소 전체를 표현하는 모델.
  * id, result, association, collection 매핑을 모두 포함한다.
  *
  * @author 최진호

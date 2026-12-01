@@ -231,6 +231,49 @@ public class StreamingTests : IDisposable {
     }
 
     [Fact]
+    public async Task SqlSession_SelectStream_ReportsDatabaseErrorToAfterInterceptor() {
+        var statement = new MappedStatement {
+            Id = "BadStream", Namespace = "Stream", Type = StatementType.Select,
+            SqlSource = "SELECT id FROM missing_stream_table"
+        };
+        _config.Statements.Add(statement.FullId, statement);
+        var factory = new SqlSessionFactory(_config, _provider);
+        var log = new StreamInterceptorLog();
+        factory.AddInterceptor(log);
+        using var session = factory.OpenReadOnlySession();
+
+        var error = await Assert.ThrowsAsync<SqliteException>(async () => {
+            await foreach (var _ in session.SelectStream<long>(statement.FullId)) { }
+        });
+        Assert.Same(error, log.AfterException);
+        Assert.Equal(1, log.AfterCalls);
+        Assert.True(session.SelectOne<long>(SelectCount.FullId) > 0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SqlSession_SelectStream_ReportsBeforeAndMapperFailures(bool failBefore) {
+        var error = new InvalidOperationException("Stream failed");
+        var statement = new MappedStatement {
+            Id = "FailingStream", Namespace = "Stream", Type = StatementType.Select,
+            SqlSource = SelectAll.SqlSource, RowMapper = _ => throw error
+        };
+        _config.Statements.Add(statement.FullId, statement);
+        var factory = new SqlSessionFactory(_config, _provider);
+        var log = new StreamInterceptorLog { BeforeFailure = failBefore ? error : null };
+        factory.AddInterceptor(log);
+        using var session = factory.OpenReadOnlySession();
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () => {
+            await foreach (var _ in session.SelectStream<long>(statement.FullId)) { }
+        });
+        Assert.Same(error, thrown);
+        Assert.Same(error, log.AfterException);
+        Assert.Equal(1, log.AfterCalls);
+    }
+
+    [Fact]
     public async Task SqlSession_SelectStream_LargeDataset() {
         using var cmd = _keepAlive.CreateCommand();
         cmd.CommandText = "DELETE FROM users; ";
@@ -265,21 +308,24 @@ public class StreamingTests : IDisposable {
 
     private sealed class StreamInterceptorLog : ISqlInterceptor {
         public bool BeforeCalled  { get; private set; }
-        public bool AfterCalled   { get; private set; }
+        public bool AfterCalled => AfterCalls > 0;
+        public int AfterCalls { get; private set; }
+        public Exception? BeforeFailure { get; init; }
+        public Exception? AfterException { get; private set; }
         public long AfterElapsedMs { get; private set; } = -1;
 
         public void BeforeExecute(InterceptorContext context)  => BeforeCalled = true;
         public void AfterExecute(InterceptorContext context) {
-            AfterCalled   = true;
+            AfterCalls++;
             AfterElapsedMs = context.ElapsedMilliseconds;
+            AfterException = context.Exception;
         }
         public Task BeforeExecuteAsync(InterceptorContext context, CancellationToken ct) {
             BeforeCalled = true;
-            return Task.CompletedTask;
+            return BeforeFailure is { } error ? Task.FromException(error) : Task.CompletedTask;
         }
         public Task AfterExecuteAsync(InterceptorContext context, CancellationToken ct) {
-            AfterCalled    = true;
-            AfterElapsedMs = context.ElapsedMilliseconds;
+            AfterExecute(context);
             return Task.CompletedTask;
         }
     }

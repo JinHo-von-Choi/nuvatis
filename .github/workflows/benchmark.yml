@@ -9,10 +9,8 @@
 #   - 수동 (workflow_dispatch)
 #
 # 동작:
-#   1. BenchmarkDotNet 실행 (SelectOne, SelectList, Insert, BatchInsert)
-#   2. 결과를 GitHub Actions artifact로 저장
-#   3. 결과를 요약 출력 (기준선 대비 회귀 비교는 구현되어 있지 않다 —
-#      90일 보존 artifact를 사람이 비교해야 한다)
+#   - Linux에서 BenchmarkDotNet 실행 및 결과 저장
+#   - Windows에서 복합 SQLite 쿼리 실행, JSON 저장 및 호환되는 기준선 비교
 ##############################################################################
 
 name: Benchmark
@@ -23,6 +21,10 @@ on:
     paths:
       - 'src/**'
       - 'benchmarks/**'
+      - 'samples/NuVatis.Sample/**'
+      - 'Directory.Packages.props'
+      - '.github/scripts/Compare-QueryBenchmarks.ps1'
+      - '.github/workflows/benchmark.yml'
   workflow_dispatch:
 
 env:
@@ -102,3 +104,51 @@ jobs:
             echo "No result files found."
           fi
           echo "=== Done ==="
+
+  windows-query-benchmark:
+    name: Windows query benchmark
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            11.0.x
+
+      - name: Measure the SQLite query paths
+        env:
+          NUVATIS_BENCHMARK_REVISION: ${{ github.sha }}
+        run: dotnet run --project samples/NuVatis.Sample -c Release -- --complex-query --benchmark-report query-benchmark.json
+
+      - name: Compare with the last successful report
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = gh run list --workflow benchmark.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'
+          if ($LASTEXITCODE -ne 0) { throw "Could not locate a previous benchmark workflow." }
+          $baseline = $null
+          if ($previous) {
+            $found = gh api "repos/${{ github.repository }}/actions/runs/$previous/artifacts" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("query-benchmark-")))] | length'
+            if ($LASTEXITCODE -ne 0) { throw "Could not inspect previous benchmark artifacts." }
+            if ([int]$found -gt 0) {
+              gh run download $previous --pattern 'query-benchmark-*' --dir previous-query-benchmark
+              if ($LASTEXITCODE -ne 0) { throw "Could not download the previous query report." }
+              $baseline = (Get-ChildItem previous-query-benchmark -Recurse -Filter query-benchmark.json | Select-Object -First 1).FullName
+            }
+          }
+          ./.github/scripts/Compare-QueryBenchmarks.ps1 -Current query-benchmark.json -Baseline $baseline
+
+      - name: Upload the query report
+        uses: actions/upload-artifact@v7
+        with:
+          name: query-benchmark-${{ github.sha }}
+          path: query-benchmark.json
+          retention-days: 90

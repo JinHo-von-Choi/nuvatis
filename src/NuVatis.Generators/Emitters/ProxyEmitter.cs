@@ -61,6 +61,7 @@ public static class ProxyEmitter {
         // 각 statement마다 BuildSql_XXX 정적 메서드를 인라인으로 방출한다.
         if (mapper is not null) {
             foreach (var stmt in mapper.Statements) {
+                if (stmt.SelectKey is not null) continue;
                 var paramTypeMap = BuildParamTypeMap(interfaceInfo, stmt);
                 var typedAccess   = TypedPropertyAccessResolver.Resolve(
                     compilation, FindDataParam(interfaceInfo, stmt)?.Type, stmt.RootNode);
@@ -216,7 +217,7 @@ public static class ProxyEmitter {
 
         // BuildSql_XXX 인라인 방출은 ParsedStatement가 있을 때만 사용한다.
         // mapper가 없거나 statement가 없는 경우(어노테이션 전용)는 레지스트리 위임 방식으로 폴백한다.
-        var hasBuildSql = parsedStmt is not null;
+        var hasBuildSql = parsedStmt is { SelectKey: null };
 
         if (stmtType == "Select") {
             string? resultMapMethodRef = null;

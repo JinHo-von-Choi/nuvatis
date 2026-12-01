@@ -37,10 +37,12 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: |
+            8.0.x
+            11.0.x
 
       - name: Build
-        run: dotnet build tests/NuVatis.Tests/NuVatis.Tests.csproj --configuration Release
+        run: dotnet build tests/NuVatis.Tests/NuVatis.Tests.csproj --configuration Release --framework net8.0
 
       - name: Run PostgreSQL ${{ matrix.pg-version }} E2E
         env:
@@ -50,9 +52,15 @@ jobs:
           # Category=Testcontainers 단독 필터는 PG/MySQL/SQL Server 3개 클래스를 모두 돌린다.
           dotnet test tests/NuVatis.Tests/NuVatis.Tests.csproj \
             --configuration Release \
+            --framework net8.0 \
             --no-build \
             --filter "Category=Testcontainers&Provider=PostgreSql" \
-            --logger "console;verbosity=normal"
+            --logger "trx;LogFileName=results.trx" \
+            --results-directory ./TestResults/weekly/postgresql
+
+      - name: Verify PostgreSQL results
+        shell: pwsh
+        run: ./.github/scripts/Test-Trx.ps1 -Path ./TestResults/weekly/postgresql/results.trx -Framework net8.0 -Assembly NuVatis.Tests -MinimumPassed 2
 
   e2e-mysql:
     name: MySQL E2E
@@ -70,10 +78,12 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: |
+            8.0.x
+            11.0.x
 
       - name: Build
-        run: dotnet build tests/NuVatis.Tests/NuVatis.Tests.csproj --configuration Release
+        run: dotnet build tests/NuVatis.Tests/NuVatis.Tests.csproj --configuration Release --framework net8.0
 
       - name: Run MySQL ${{ matrix.mysql-version }} E2E
         env:
@@ -83,6 +93,36 @@ jobs:
           # Category=Testcontainers 단독 필터는 PG/MySQL/SQL Server 3개 클래스를 모두 돌린다.
           dotnet test tests/NuVatis.Tests/NuVatis.Tests.csproj \
             --configuration Release \
+            --framework net8.0 \
             --no-build \
             --filter "Category=Testcontainers&Provider=MySql" \
-            --logger "console;verbosity=normal"
+            --logger "trx;LogFileName=results.trx" \
+            --results-directory ./TestResults/weekly/mysql
+
+      - name: Verify MySQL results
+        shell: pwsh
+        run: ./.github/scripts/Test-Trx.ps1 -Path ./TestResults/weekly/mysql/results.trx -Framework net8.0 -Assembly NuVatis.Tests -MinimumPassed 2
+
+  e2e-oracle:
+    name: Oracle Free E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            11.0.x
+
+      - name: Run Oracle Free E2E
+        run: >-
+          dotnet test tests/NuVatis.Tests/NuVatis.Tests.csproj -c Release -f net8.0
+          --filter "Category=E2E&Provider=Oracle"
+          --logger "trx;LogFileName=results.trx" --results-directory ./TestResults/weekly/oracle
+
+      - name: Verify Oracle results
+        shell: pwsh
+        run: ./.github/scripts/Test-Trx.ps1 -Path ./TestResults/weekly/oracle/results.trx -Framework net8.0 -Assembly NuVatis.Tests

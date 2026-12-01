@@ -1,7 +1,7 @@
 namespace NuVatis.Statement;
 
 /**
- * MyBatis <selectKey> 설정 모델.
+ * MyBatis &lt;selectKey&gt; 설정 모델.
  * INSERT 전후에 키 생성 SQL을 실행하여 결과를 파라미터 객체에 설정한다.
  *
  * @author 최진호

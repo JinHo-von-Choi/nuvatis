@@ -149,6 +149,73 @@ public class SecondLevelCacheTests : IDisposable {
     }
 
     [Fact]
+    public void BoundValuesWithDifferentFieldBoundariesDoNotShareCache() {
+        var config = CreateConfig();
+        var statement = new MappedStatement {
+            Id = "Boundary", Namespace = CachedNs, Type = StatementType.Select, UseCache = true,
+            SqlSource = "SELECT CASE WHEN #{A} = 'start' THEN #{B} ELSE #{B} END"
+        };
+        config.Statements.Add(statement.FullId, statement);
+        var factory = new SqlSessionFactory(config, _provider);
+        using var session = factory.OpenReadOnlySession();
+        Assert.Equal("end", session.SelectOne<string>(statement.FullId, new { A = "start;B=mid", B = "end" }));
+        Assert.Equal("mid;B=end", session.SelectOne<string>(statement.FullId, new { A = "start", B = "mid;B=end" }));
+    }
+
+    [Fact]
+    public async Task CallersCannotMutateTheCachedList() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        await using var first = factory.OpenReadOnlySession();
+        (await first.SelectListAsync<long>(SelectCached.FullId)).Clear();
+        using var second = factory.OpenReadOnlySession();
+        var copy = second.SelectList<long>(SelectCached.FullId);
+        Assert.Equal(3L, Assert.Single(copy));
+        copy[0] = -1;
+        Assert.Equal(3L, Assert.Single(await first.SelectListAsync<long>(SelectCached.FullId)));
+    }
+
+    [Fact]
+    public async Task RegisteredInterceptorRunsEvenWhenThereIsACachedResult() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        using var session = factory.OpenReadOnlySession();
+        Assert.Equal(3L, session.SelectOne<long>(SelectCached.FullId));
+        var interceptor = new OverrideQueryInterceptor();
+        factory.AddInterceptor(interceptor);
+
+        Assert.Equal(10L, session.SelectOne<long>(SelectCached.FullId));
+        Assert.Equal(10L, await session.SelectOneAsync<long>(SelectCached.FullId));
+        Assert.Equal(2, interceptor.BeforeCount);
+        Assert.Equal(2, interceptor.AfterCount);
+    }
+
+    [Fact]
+    public async Task CachedQueryHonorsPreCanceledToken() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        await using var session = factory.OpenReadOnlySession();
+        Assert.Equal(3L, await session.SelectOneAsync<long>(SelectCached.FullId));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            session.SelectOneAsync<long>(SelectCached.FullId, ct: new CancellationToken(true)));
+    }
+
+    private sealed class OverrideQueryInterceptor : ISqlInterceptor {
+        public int BeforeCount { get; private set; }
+        public int AfterCount { get; private set; }
+        public void BeforeExecute(InterceptorContext context) {
+            BeforeCount++;
+            context.Sql = "SELECT 10";
+        }
+        public void AfterExecute(InterceptorContext context) => AfterCount++;
+        public Task BeforeExecuteAsync(InterceptorContext context, CancellationToken ct) {
+            BeforeExecute(context);
+            return Task.CompletedTask;
+        }
+        public Task AfterExecuteAsync(InterceptorContext context, CancellationToken ct) {
+            AfterExecute(context);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
     public void SelectOne_NonCached_AlwaysHitsDb() {
         var config  = CreateConfig();
         var factory = new SqlSessionFactory(config, _provider);
@@ -289,19 +356,18 @@ public class SecondLevelCacheTests : IDisposable {
         var writerFactory = separateProviders
             ? new SqlSessionFactory(CreateConfig(new CacheView(_cache, rejectPut: rejectPut)), _provider)
             : factory;
-        var interceptor = new HoldFirstReadAfterExecution();
-        factory.AddInterceptor(interceptor);
         await using var reader = factory.OpenReadOnlySession();
+        var pendingRead = HoldFirstReadAfterExecution.Attach(reader);
         await using var writer = writerFactory.OpenSession();
         await using var observer = factory.OpenReadOnlySession();
 
         var oldRead = reader.SelectOneAsync<long>(SelectCached.FullId);
         try {
-            await interceptor.ReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await pendingRead.ReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await writer.InsertAsync(InsertItem.FullId);
             await writer.CommitAsync();
         } finally {
-            interceptor.Resume.TrySetResult();
+            pendingRead.Resume.TrySetResult();
         }
 
         Assert.Equal(3L, await oldRead);
@@ -484,39 +550,53 @@ public class SecondLevelCacheTests : IDisposable {
     public async Task ExternalCommitInvalidation_RejectsResultFromAnEarlierRead() {
         var configuration = CreateConfig();
         var factory = new SqlSessionFactory(configuration, _provider);
-        var interceptor = new HoldFirstReadAfterExecution();
-        factory.AddInterceptor(interceptor);
         await using var reader = factory.OpenReadOnlySession();
+        var pendingRead = HoldFirstReadAfterExecution.Attach(reader);
         await using var observer = factory.OpenReadOnlySession();
 
         var oldRead = reader.SelectOneAsync<long>(SelectCached.FullId);
         try {
-            await interceptor.ReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await pendingRead.ReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await using var transaction = await _keepAlive.BeginTransactionAsync();
             await using var writer = factory.FromExistingConnection(_keepAlive, transaction);
             await writer.InsertAsync(InsertItem.FullId);
             await transaction.CommitAsync();
             configuration.InvalidateCache(CachedNs);
         } finally {
-            interceptor.Resume.TrySetResult();
+            pendingRead.Resume.TrySetResult();
         }
 
         Assert.Equal(3L, await oldRead);
         Assert.Equal(4L, await observer.SelectOneAsync<long>(SelectCached.FullId));
     }
 
-    private sealed class HoldFirstReadAfterExecution : ISqlInterceptor {
+    public class HoldFirstReadAfterExecution : DispatchProxy {
+        private IExecutor _executor = null!;
         public TaskCompletionSource ReadCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public void BeforeExecute(InterceptorContext context) { }
-        public void AfterExecute(InterceptorContext context) { }
-        public Task BeforeExecuteAsync(InterceptorContext context, CancellationToken ct) => Task.CompletedTask;
+        public static HoldFirstReadAfterExecution Attach(ISqlSession reader) {
+            var field = typeof(SqlSession).GetField("_executor", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var proxy = Create<IExecutor, HoldFirstReadAfterExecution>();
+            var gate = (HoldFirstReadAfterExecution)proxy;
+            gate._executor = (IExecutor)field.GetValue(reader)!;
+            field.SetValue(reader, proxy);
+            return gate;
+        }
 
-        public async Task AfterExecuteAsync(InterceptorContext context, CancellationToken ct) {
-            if (context.StatementId == SelectCached.FullId && ReadCompleted.TrySetResult()) {
-                await Resume.Task.WaitAsync(ct);
+        protected override object? Invoke(MethodInfo? method, object?[]? args) {
+            var result = method!.Invoke(_executor, args);
+            return method.Name == nameof(IExecutor.SelectOneAsync) && result is Task<long> count
+                ? HoldAsync(count)
+                : result;
+        }
+
+        private async Task<long> HoldAsync(Task<long> task) {
+            var count = await task;
+            if (ReadCompleted.TrySetResult()) {
+                await Resume.Task.WaitAsync(TimeSpan.FromSeconds(10));
             }
+            return count;
         }
     }
 

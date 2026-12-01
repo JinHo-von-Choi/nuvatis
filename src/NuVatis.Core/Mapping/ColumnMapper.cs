@@ -35,7 +35,7 @@ public static class ColumnMapper {
 
     /**
      * 지정된 타입이 스칼라(단일 값) 타입인지 판별한다.
-     * Nullable<T>도 내부 타입이 스칼라이면 스칼라로 취급한다.
+     * Nullable&lt;T&gt;도 내부 타입이 스칼라이면 스칼라로 취급한다.
      */
     public static bool IsScalar(Type type) {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;

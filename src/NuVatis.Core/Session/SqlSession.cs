@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using NuVatis.Binding;
@@ -31,6 +32,7 @@ public sealed class SqlSession : ISqlSession {
     private readonly string _parameterPrefix;
     private readonly bool _autoCommit;
     private readonly bool _ownsTransaction;
+    private readonly bool _readOnly;
     private HashSet<string>? _dirtyCacheNamespaces;
 
     private int  _isBusy;
@@ -51,12 +53,14 @@ public sealed class SqlSession : ISqlSession {
         InterceptorPipeline? interceptorPipeline = null,
         BatchExecutor? batchExecutor = null,
         bool ownsTransaction = true,
-        string parameterPrefix = "@") {
+        string parameterPrefix = "@",
+        bool readOnly = false) {
         _configuration       = configuration;
         _executor            = executor;
         _parameterPrefix     = parameterPrefix;
         _autoCommit          = autoCommit;
         _ownsTransaction     = ownsTransaction;
+        _readOnly            = readOnly;
         _mapperFactory       = mapperFactory;
         _logger              = logger;
         _interceptorPipeline = interceptorPipeline;
@@ -69,9 +73,8 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<T?>(statement, parameter, list: false, out var cached, out var cacheRead)) return cached;
-
             var (sql, parameters) = BuildSql(statement, parameter);
+            if (TryGetCached<T?>(statement, sql, parameters, typeof(T), list: false, out var cached, out var cacheRead)) return cached;
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
             var rowMapper         = statement.RowMapper is { } rm
                 ? (Func<DbDataReader, T>)(reader => (T)rm(reader)!)
@@ -92,9 +95,9 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<T?>(statement, parameter, list: false, out var cached, out var cacheRead)) return cached;
-
+            ct.ThrowIfCancellationRequested();
             var (sql, parameters) = BuildSql(statement, parameter);
+            if (TryGetCached<T?>(statement, sql, parameters, typeof(T), list: false, out var cached, out var cacheRead)) return cached;
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
             var rowMapper         = statement.RowMapper is { } rm
                 ? (Func<DbDataReader, T>)(reader => (T)rm(reader)!)
@@ -116,9 +119,10 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<IList<T>>(statement, parameter, list: true, out var cached, out var cacheRead)) return cached!;
-
             var (sql, parameters) = BuildSql(statement, parameter);
+            if (TryGetCached<IList<T>>(statement, sql, parameters, typeof(T), list: true, out var cached, out var cacheRead)) {
+                return new List<T>(cached!);
+            }
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
             var rowMapper         = statement.RowMapper is { } rm
                 ? (Func<DbDataReader, T>)(reader => (T)rm(reader)!)
@@ -126,7 +130,7 @@ public sealed class SqlSession : ISqlSession {
 
             var result = ExecuteTimed(ctx,
                 () => _executor.SelectList(statement, ctx.Sql, ctx.Parameters, rowMapper));
-            PutCache(cacheRead, result);
+            if (cacheRead is { } read) read.Put(result.ToArray());
             return result;
         } finally {
             ReleaseBusy();
@@ -139,9 +143,11 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<IList<T>>(statement, parameter, list: true, out var cached, out var cacheRead)) return cached!;
-
+            ct.ThrowIfCancellationRequested();
             var (sql, parameters) = BuildSql(statement, parameter);
+            if (TryGetCached<IList<T>>(statement, sql, parameters, typeof(T), list: true, out var cached, out var cacheRead)) {
+                return new List<T>(cached!);
+            }
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
             var rowMapper         = statement.RowMapper is { } rm
                 ? (Func<DbDataReader, T>)(reader => (T)rm(reader)!)
@@ -150,7 +156,7 @@ public sealed class SqlSession : ISqlSession {
             var result = await ExecuteTimedAsync(ctx,
                 () => _executor.SelectListAsync(statement, ctx.Sql, ctx.Parameters, rowMapper, ct), ct)
                 .ConfigureAwait(false);
-            PutCache(cacheRead, result);
+            if (cacheRead is { } read) read.Put(result.ToArray());
             return result;
         } finally {
             ReleaseBusy();
@@ -171,25 +177,53 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotDisposed();
         EnsureNotBusy();
 
-        var statement         = ResolveStatement(statementId);
-        var (sql, parameters) = BuildSql(statement, parameter);
-        var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
-        var rowMapper         = statement.RowMapper is { } rm
-            ? (Func<DbDataReader, T>)(reader => (T)rm(reader)!)
-            : ColumnMapper.MapRow<T>;
-
-        await RunBeforeAsync(ctx, ct).ConfigureAwait(false);
-        var sw = Stopwatch.StartNew();
-
         try {
-            await foreach (var item in _executor.SelectStream(
-                statement, ctx.Sql, ctx.Parameters, rowMapper, ct).ConfigureAwait(false)) {
-                yield return item;
+            var statement = ResolveStatement(statementId);
+            var (sql, parameters) = BuildSql(statement, parameter);
+            var ctx = CreateInterceptorContext(statement, sql, parameters, parameter);
+            var rowMapper = statement.RowMapper is { } rm
+                ? (Func<DbDataReader, T>)(reader => (T)rm(reader)!)
+                : ColumnMapper.MapRow<T>;
+
+            IAsyncEnumerator<T>? stream = null;
+            var sw = new Stopwatch();
+            try {
+                try {
+                    await RunBeforeAsync(ctx, ct).ConfigureAwait(false);
+                    sw.Start();
+                    stream = _executor.SelectStream(statement, ctx.Sql, ctx.Parameters, rowMapper, ct).GetAsyncEnumerator();
+                } catch (Exception error) {
+                    ctx.Exception = error;
+                    throw;
+                }
+
+                while (true) {
+                    T item;
+                    try {
+                        if (!await stream.MoveNextAsync().ConfigureAwait(false)) break;
+                        item = stream.Current;
+                    } catch (Exception error) {
+                        ctx.Exception = error;
+                        throw;
+                    }
+                    yield return item;
+                }
+            } finally {
+                try {
+                    if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
+                } catch (Exception error) {
+                    ctx.Exception ??= error;
+                    throw;
+                } finally {
+                    try {
+                        ctx.ElapsedMilliseconds = sw.ElapsedMilliseconds;
+                        await RunAfterAsync(ctx, ct).ConfigureAwait(false);
+                    } finally {
+                        ReturnContext(ctx);
+                    }
+                }
             }
         } finally {
-            sw.Stop();
-            ctx.ElapsedMilliseconds = sw.ElapsedMilliseconds;
-            await RunAfterAsync(ctx, ct).ConfigureAwait(false);
             ReleaseBusy();
         }
     }
@@ -534,6 +568,7 @@ public sealed class SqlSession : ISqlSession {
         IReadOnlyList<DbParameter> parameters) {
 
         EnsureNotDisposed();
+        EnsureWritable();
         EnsureNotBusy();
         try {
             var ctx = CreateInterceptorContextRaw(statementId, sql, parameters, StatementType.Insert);
@@ -552,6 +587,7 @@ public sealed class SqlSession : ISqlSession {
         CancellationToken ct = default) {
 
         EnsureNotDisposed();
+        EnsureWritable();
         EnsureNotBusy();
         try {
             var ctx = CreateInterceptorContextRaw(statementId, sql, parameters, StatementType.Insert);
@@ -574,6 +610,10 @@ public sealed class SqlSession : ISqlSession {
         IReadOnlyList<DbParameter> parameters,
         StatementType statementType) {
 
+        if (_readOnly && _configuration.Statements.TryGetValue(statementId, out var registered)
+            && registered.Type != StatementType.Select) {
+            EnsureWritable();
+        }
         var ctx               = InterceptorContextPool.Rent();
         ctx.StatementId       = statementId;
         ctx.Sql               = sql;
@@ -602,10 +642,16 @@ public sealed class SqlSession : ISqlSession {
 
     private int ExecuteWrite(string statementId, object? parameter) {
         EnsureNotDisposed();
+        EnsureWritable();
         EnsureNotBusy();
         try {
             var statement         = ResolveStatement(statementId);
             var selectKey         = statement.SelectKey;
+            EnsureBatchSelectKeySupported(selectKey);
+            var keyProperty = ResolveSelectKeyProperty(statement, parameter);
+            if (selectKey?.Order == SelectKeyOrder.Before) {
+                ApplySelectKey(selectKey, parameter!, keyProperty!);
+            }
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
 
@@ -617,16 +663,12 @@ public sealed class SqlSession : ISqlSession {
                 return 0;
             }
 
-            if (selectKey?.Order == SelectKeyOrder.Before) {
-                ApplySelectKey(selectKey, parameter);
-            }
-
             var affected = ExecuteTimed(ctx,
                 () => ExecuteAndTrackCache(statement, ctx, statement.Namespace),
                 (c, r) => c.AffectedRows = r);
 
             if (selectKey?.Order == SelectKeyOrder.After) {
-                ApplySelectKey(selectKey, parameter);
+                ApplySelectKey(selectKey, parameter!, keyProperty!);
             }
 
             return affected;
@@ -637,10 +679,16 @@ public sealed class SqlSession : ISqlSession {
 
     private async Task<int> ExecuteWriteAsync(string statementId, object? parameter, CancellationToken ct) {
         EnsureNotDisposed();
+        EnsureWritable();
         EnsureNotBusy();
         try {
             var statement         = ResolveStatement(statementId);
             var selectKey         = statement.SelectKey;
+            EnsureBatchSelectKeySupported(selectKey);
+            var keyProperty = ResolveSelectKeyProperty(statement, parameter);
+            if (selectKey?.Order == SelectKeyOrder.Before) {
+                await ApplySelectKeyAsync(selectKey, parameter!, keyProperty!, ct).ConfigureAwait(false);
+            }
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
 
@@ -652,17 +700,13 @@ public sealed class SqlSession : ISqlSession {
                 return 0;
             }
 
-            if (selectKey?.Order == SelectKeyOrder.Before) {
-                await ApplySelectKeyAsync(selectKey, parameter, ct).ConfigureAwait(false);
-            }
-
             var affected = await ExecuteTimedAsync(ctx,
                 () => ExecuteAndTrackCacheAsync(statement, ctx, statement.Namespace, ct), ct,
                 (c, r) => c.AffectedRows = r)
                 .ConfigureAwait(false);
 
             if (selectKey?.Order == SelectKeyOrder.After) {
-                await ApplySelectKeyAsync(selectKey, parameter, ct).ConfigureAwait(false);
+                await ApplySelectKeyAsync(selectKey, parameter!, keyProperty!, ct).ConfigureAwait(false);
             }
 
             return affected;
@@ -671,65 +715,99 @@ public sealed class SqlSession : ISqlSession {
         }
     }
 
-    /**
-     * selectKey 보조 SELECT를 동기 실행하여 결과를 파라미터 객체의 키 프로퍼티에 주입한다.
-     */
 #pragma warning disable IL2026 // PropertyReflectionCache.GetProperty 런타임 폴백 — 런타임 전용 경로
-    private void ApplySelectKey(SelectKeyConfig selectKey, object? parameter) {
-        if (parameter is null) return;
+    private static PropertyInfo? ResolveSelectKeyProperty(MappedStatement statement, object? parameter) {
+        if (statement.SelectKey is not { } selectKey) return null;
+        var property = parameter is null ? null : PropertyReflectionCache.GetProperty(parameter.GetType(), selectKey.KeyProperty);
+        if (property is { CanWrite: true } && property.GetIndexParameters().Length == 0) return property;
+        throw new InvalidOperationException(
+            $"SelectKey for '{statement.FullId}' requires a writable parameter property named '{selectKey.KeyProperty}'.");
+    }
+#pragma warning restore IL2026
 
+    private void ApplySelectKey(SelectKeyConfig selectKey, object parameter, PropertyInfo property) {
         var keyStmt = new MappedStatement {
             Id        = "__selectKey__",
             Namespace = "",
             Type      = StatementType.Select,
             SqlSource = selectKey.Sql,
         };
-        var (keySql, keyParams) = ParameterBinder.Bind(keyStmt.SqlSource, null);
-        var value               = _executor.SelectOne(keyStmt, keySql, keyParams, reader => reader.GetValue(0));
-        if (value is null or DBNull) return;
-
-        var prop = Internal.PropertyReflectionCache.GetProperty(
-            parameter.GetType(), selectKey.KeyProperty);
-        prop?.SetValue(parameter, Convert.ChangeType(value, prop.PropertyType));
+        var (keySql, keyParams) = ParameterBinder.Bind(keyStmt.SqlSource, parameter, _parameterPrefix);
+        try {
+            var value = _executor.SelectOne(keyStmt, keySql, keyParams, reader => reader.GetValue(0));
+            SetSelectKey(parameter, property, selectKey, value);
+        } finally {
+            ReturnParameters(keyParams);
+        }
     }
-#pragma warning restore IL2026
-
-    /**
-     * selectKey 보조 SELECT를 비동기 실행하여 결과를 파라미터 객체의 키 프로퍼티에 주입한다.
-     */
-#pragma warning disable IL2026 // PropertyReflectionCache.GetProperty 런타임 폴백 — 런타임 전용 경로
     private async Task ApplySelectKeyAsync(
-        SelectKeyConfig selectKey, object? parameter, CancellationToken ct) {
-        if (parameter is null) return;
-
+        SelectKeyConfig selectKey, object parameter, PropertyInfo property, CancellationToken ct) {
         var keyStmt = new MappedStatement {
             Id        = "__selectKey__",
             Namespace = "",
             Type      = StatementType.Select,
             SqlSource = selectKey.Sql,
         };
-        var (keySql, keyParams) = ParameterBinder.Bind(keyStmt.SqlSource, null);
-        var value               = await _executor.SelectOneAsync(
-            keyStmt, keySql, keyParams, reader => reader.GetValue(0), ct).ConfigureAwait(false);
-        if (value is null or DBNull) return;
-
-        var prop = Internal.PropertyReflectionCache.GetProperty(
-            parameter.GetType(), selectKey.KeyProperty);
-        prop?.SetValue(parameter, Convert.ChangeType(value, prop.PropertyType));
+        var (keySql, keyParams) = ParameterBinder.Bind(keyStmt.SqlSource, parameter, _parameterPrefix);
+        try {
+            var value = await _executor.SelectOneAsync(
+                keyStmt, keySql, keyParams, reader => reader.GetValue(0), ct).ConfigureAwait(false);
+            SetSelectKey(parameter, property, selectKey, value);
+        } finally {
+            ReturnParameters(keyParams);
+        }
     }
-#pragma warning restore IL2026
 
-    private bool TryGetCached<T>(MappedStatement statement, object? parameter, bool list, out T? result,
-        out SessionCache.Read? read) {
+    private void SetSelectKey(object parameter, PropertyInfo property, SelectKeyConfig selectKey, object? value) {
+        if (value is null or DBNull) return;
+        if (selectKey.ResultType is { Length: > 0 } resultTypeName) {
+            value = ConvertSelectKeyValue(value, ResolveSelectKeyType(resultTypeName));
+        }
+        property.SetValue(parameter, ConvertSelectKeyValue(value, property.PropertyType));
+    }
+
+    private Type ResolveSelectKeyType(string typeName) => typeName switch {
+        "bool" => typeof(bool),
+        "byte" => typeof(byte),
+        "sbyte" => typeof(sbyte),
+        "short" => typeof(short),
+        "ushort" => typeof(ushort),
+        "int" => typeof(int),
+        "uint" => typeof(uint),
+        "long" => typeof(long),
+        "ulong" => typeof(ulong),
+        "float" => typeof(float),
+        "double" => typeof(double),
+        "decimal" => typeof(decimal),
+        "char" => typeof(char),
+        "string" => typeof(string),
+        "object" => typeof(object),
+        _ => _configuration.TypeAliases.Resolve(typeName)
+    };
+
+    private static object ConvertSelectKeyValue(object value, Type targetType) {
+        var type = Nullable.GetUnderlyingType(targetType) ?? targetType;
+        return type.IsInstanceOfType(value)
+            ? value
+            : Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private bool TryGetCached<T>(MappedStatement statement, string sql, IReadOnlyList<DbParameter> parameters,
+        Type elementType, bool list, out T? result, out SessionCache.Read? read) {
         result = default;
         read = null;
-        if (!_autoCommit || !statement.UseCache || _configuration.CacheProvider is not { } cache) return false;
+        if (!_autoCommit || statement.Type != StatementType.Select || !statement.UseCache
+            || _configuration.CacheProvider is not { } cache || _interceptorPipeline is { HasInterceptors: true }
+            || !CacheKey.IsImmutableResult(elementType)) return false;
 
-        var key = $"{(list ? "list" : "one")}:{typeof(T).AssemblyQualifiedName}:{CacheKey.Generate(statement.FullId, parameter)}";
-        read = SessionCache.For(cache).Get(cache, statement.Namespace, key, out var cached);
-        if (cached is null) return false;
+        var key = CacheKey.ForCommand(statement.FullId, _configuration.DataSource.ProviderName, sql,
+            typeof(T), list, parameters);
+        if (key is null) return false;
 
-        result = (T?)cached;
+        read = SessionCache.For(cache).Get(cache, statement.Namespace, key, out var cached, _logger);
+        if (cached is not T typedResult) return false;
+
+        result = typedResult;
         return true;
     }
 
@@ -769,17 +847,28 @@ public sealed class SqlSession : ISqlSession {
     private void InvalidateCache(string namespaceName) {
         try { _configuration.InvalidateCache(namespaceName); }
         catch (Exception error) {
-            _logger?.LogWarning(error, "Second-level cache invalidation failed for {Namespace}.", namespaceName);
+            _logger?.LogWarning("Second-level cache invalidation failed ({ErrorType}).", error.GetType().Name);
         }
     }
 
     private MappedStatement ResolveStatement(string statementId) {
         if (_configuration.Statements.TryGetValue(statementId, out var statement)) {
+            if (statement.Type != StatementType.Select) EnsureWritable();
             return statement;
         }
 
         throw new InvalidOperationException(
             $"Statement '{statementId}'를 찾을 수 없습니다.");
+    }
+
+    private void EnsureWritable() {
+        if (_readOnly) throw new InvalidOperationException("A read-only session cannot execute a write statement.");
+    }
+
+    private void EnsureBatchSelectKeySupported(SelectKeyConfig? selectKey) {
+        if (_batchExecutor is not null && selectKey?.Order == SelectKeyOrder.After) {
+            throw new NotSupportedException("Batch sessions support only Before selectKey. Use OpenSession for After selectKey.");
+        }
     }
 
     /**

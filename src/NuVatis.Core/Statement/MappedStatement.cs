@@ -35,13 +35,7 @@ public sealed class MappedStatement {
      */
     public bool UseCache                 { get; init; }
 
-    /**
-     * 동적 SQL 빌더. null이면 SqlSource + ParameterBinder 경로를 사용한다.
-     * <foreach>, <if>, <where> 등 동적 태그가 포함된 statement에서
-     * SG가 생성하는 람다로 설정된다.
-     *
-     * Func 파라미터: (object? parameter) → (string sql, List<DbParameter> parameters)
-     */
+    /// <summary>동적 SQL과 바인딩 값을 반환하는 빌더. 비어 있으면 SQL 원문을 바인딩한다.</summary>
     public Func<object?, (string Sql, List<System.Data.Common.DbParameter> Parameters)>? DynamicSqlBuilder { get; init; }
 
     /// <summary>파라미터와 공급자 접두사로 동적 SQL을 구성한다.</summary>

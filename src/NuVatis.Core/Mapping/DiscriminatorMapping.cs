@@ -1,8 +1,8 @@
 namespace NuVatis.Mapping;
 
 /**
- * MyBatis <discriminator> 매핑 모델.
- * 특정 컬럼 값에 따라 서로 다른 ResultMap을 적용하는 다형성 매핑 전략.
+ * MyBatis &lt;discriminator&gt; 설정을 표현하는 모델.
+ * 컬럼 값별 ResultMap 식별자를 보관한다.
  *
  * @author 최진호
  * @date   2026-02-24

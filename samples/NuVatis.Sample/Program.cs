@@ -17,8 +17,8 @@ using NuVatis.Transaction;
  * @date   2026-02-24
  */
 
-if (args is ["--complex-query"]) {
-    NuVatis.Sample.ComplexQuerySample.Run();
+if (args is ["--complex-query"] or ["--complex-query", "--benchmark-report", _]) {
+    NuVatis.Sample.ComplexQuerySample.Run(args.Length == 3 ? args[2] : null);
     return;
 }
 

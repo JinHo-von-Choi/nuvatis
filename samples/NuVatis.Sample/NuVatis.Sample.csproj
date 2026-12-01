@@ -18,6 +18,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AssemblyMetadata Include="DotNetSdkVersion" Value="$(NETCoreSdkVersion)" />
+    <PackageReference Include="Dapper" />
     <PackageReference Include="Microsoft.Data.Sqlite" VersionOverride="8.*" />
     <AdditionalFiles Include="Reports/RevenueMapper.xml" />
   </ItemGroup>

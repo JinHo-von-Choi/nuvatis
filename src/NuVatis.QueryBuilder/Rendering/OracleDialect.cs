@@ -19,6 +19,8 @@ public sealed class OracleDialect : BaseDialect {
     /** ODP.NET은 ParameterName을 콜론 없이 설정해야 named binding이 올바르게 동작한다. */
     public override string ParameterName(int index) => $"p{index}";
 
+    internal override string TableAliasSeparator => " ";
+
     protected override void AppendPagination(StringBuilder sb, SelectQuery q) {
         sb.Append($" OFFSET {q.OffsetValue ?? 0} ROWS FETCH NEXT {q.LimitValue} ROWS ONLY");
     }

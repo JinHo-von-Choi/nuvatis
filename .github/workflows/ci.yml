@@ -22,8 +22,60 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         tfm: [net6.0, net7.0, net8.0, net9.0, net10.0, net11.0]
-        include:
-          - { os: macos-latest, tfm: all }
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup .NET (stable SDKs)
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            6.0.x
+            7.0.x
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Restore
+        run: dotnet restore NuVatis.sln -p:NuGetAuditMode=all -warnaserror:NU1903,NU1904
+
+      - name: Build
+        run: dotnet build NuVatis.sln --configuration Release --no-restore
+
+      - name: Run and verify unit tests
+        shell: pwsh
+        run: ./.github/scripts/Invoke-UnitTests.ps1 -Framework ${{ matrix.tfm }} -Coverage
+
+      - name: Run the complex query sample on Windows
+        if: matrix.os == 'windows-latest' && matrix.tfm == 'net8.0'
+        run: dotnet run --project samples/NuVatis.Sample -c Release --no-build -- --complex-query
+
+      - name: Upload Test Results
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results-${{ matrix.os }}-${{ matrix.tfm }}
+          path: ./TestResults/**/*.trx
+          retention-days: 7
+
+      - name: Upload Coverage to Codecov
+        if: matrix.os == 'ubuntu-latest' && matrix.tfm == 'net10.0'
+        uses: codecov/codecov-action@v5
+        with:
+          directory: ./TestResults
+          flags: unittests
+          fail_ci_if_error: false
+          verbose: true
+
+  macos-build-and-unit-test:
+    name: Build & Unit Test / macos-latest / all
+    runs-on: macos-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v6
@@ -52,11 +104,7 @@ jobs:
       - name: Run and verify unit tests
         shell: pwsh
         run: |
-          $frameworks = if ('${{ matrix.tfm }}' -eq 'all') {
-            'net6.0', 'net7.0', 'net8.0', 'net9.0', 'net10.0', 'net11.0'
-          } else {
-            '${{ matrix.tfm }}'
-          }
+          $frameworks = 'net6.0', 'net7.0', 'net8.0', 'net9.0', 'net10.0', 'net11.0'
           $failed = @()
           foreach ($framework in $frameworks) {
             try {
@@ -71,26 +119,13 @@ jobs:
             throw "Unit test verification failed for $($failed -join ', ')."
           }
 
-      - name: Run the complex query sample on Windows
-        if: matrix.os == 'windows-latest' && matrix.tfm == 'net8.0'
-        run: dotnet run --project samples/NuVatis.Sample -c Release --no-build -- --complex-query
-
       - name: Upload Test Results
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: test-results-${{ matrix.os }}-${{ matrix.tfm }}
+          name: test-results-macos-latest-all
           path: ./TestResults/**/*.trx
           retention-days: 7
-
-      - name: Upload Coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.tfm == 'net10.0'
-        uses: codecov/codecov-action@v5
-        with:
-          directory: ./TestResults
-          flags: unittests
-          fail_ci_if_error: false
-          verbose: true
 
   e2e-test:
     name: E2E Tests / ${{ matrix.tfm }}

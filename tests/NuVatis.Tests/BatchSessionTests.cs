@@ -92,6 +92,46 @@ public class BatchSessionTests : IDisposable {
         Assert.True(session.IsBatchMode);
     }
 
+    [Fact]
+    public async Task BatchSelectKeyBindsEveryBeforeKeyAndRejectsAfterWithoutChangingQueue() {
+        foreach (var order in new[] { SelectKeyOrder.Before, SelectKeyOrder.After }) {
+            var statement = new MappedStatement {
+                Id = order.ToString(), Namespace = "BatchItem", Type = StatementType.Insert,
+                SqlSource = "INSERT INTO batch_items (id, name, value) VALUES (#{Id}, #{Name}, #{Value})",
+                SelectKey = new SelectKeyConfig {
+                    KeyProperty = nameof(KeyedItem.Id), Order = order, Sql = "SELECT -#{Value}"
+                }
+            };
+            _config.Statements.Add(statement.FullId, statement);
+        }
+
+        var first = new KeyedItem { Name = "first", Value = 42 };
+        var second = new KeyedItem { Name = "second", Value = 43 };
+        var factory = new SqlSessionFactory(_config, _provider);
+        await using var session = factory.OpenBatchSession();
+        Assert.Equal(0, session.Insert("BatchItem.Before", first));
+        Assert.Equal(0, await session.InsertAsync("BatchItem.Before", second));
+        Assert.Throws<NotSupportedException>(() => session.Insert("BatchItem.After", first));
+        await Assert.ThrowsAsync<NotSupportedException>(() => session.InsertAsync("BatchItem.After", second));
+        Assert.Equal(2, await session.FlushStatementsAsync());
+        await session.CommitAsync();
+
+        Assert.Equal(-42, first.Id);
+        Assert.Equal(-43, second.Id);
+        using var command = _keepAlive.CreateCommand();
+        command.CommandText = "SELECT id FROM batch_items ORDER BY value";
+        using var reader = command.ExecuteReader();
+        var stored = new List<long>();
+        while (reader.Read()) stored.Add(reader.GetInt64(0));
+        Assert.Equal(new long[] { first.Id, second.Id }, stored);
+    }
+
+    private sealed class KeyedItem {
+        public long Id { get; set; }
+        public string Name { get; init; } = "";
+        public int Value { get; init; }
+    }
+
     /**
      * 일반 OpenSession은 IsBatchMode가 false인지 검증.
      */

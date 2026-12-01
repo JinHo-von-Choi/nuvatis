@@ -91,7 +91,7 @@ public static class ParameterBinder {
     /**
      * DbProviderFactory 없이 사용 가능한 범용 DbParameter.
      */
-    private sealed class GenericDbParameter : DbParameter {
+    internal sealed class GenericDbParameter : DbParameter {
         public override DbType DbType                 { get; set; }
         public override ParameterDirection Direction   { get; set; } = ParameterDirection.Input;
         public override bool IsNullable                { get; set; } = true;

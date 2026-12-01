@@ -74,7 +74,7 @@ public sealed class SqlSessionFactory : ISqlSessionFactory {
         var logger   = _loggerFactory?.CreateLogger<SqlSession>();
 
         return new SqlSession(Configuration, executor, autoCommit: true, _mapperFactory, logger, _interceptorPipeline,
-            parameterPrefix: _provider.ParameterPrefix);
+            parameterPrefix: _provider.ParameterPrefix, readOnly: true);
     }
 
     /// <inheritdoc />
