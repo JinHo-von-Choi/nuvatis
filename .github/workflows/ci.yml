@@ -20,8 +20,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         tfm: [net6.0, net7.0, net8.0, net9.0, net10.0, net11.0]
+        include:
+          - { os: macos-latest, tfm: all }
 
     steps:
       - uses: actions/checkout@v6
@@ -49,7 +51,16 @@ jobs:
 
       - name: Run and verify unit tests
         shell: pwsh
-        run: ./.github/scripts/Invoke-UnitTests.ps1 -Framework ${{ matrix.tfm }} -Coverage
+        run: |
+          $frameworks = if ('${{ matrix.tfm }}' -eq 'all') {
+            'net6.0', 'net7.0', 'net8.0', 'net9.0', 'net10.0', 'net11.0'
+          } else {
+            '${{ matrix.tfm }}'
+          }
+          foreach ($framework in $frameworks) {
+            & ./.github/scripts/Invoke-UnitTests.ps1 -Framework $framework -Coverage
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Run the complex query sample on Windows
         if: matrix.os == 'windows-latest' && matrix.tfm == 'net8.0'

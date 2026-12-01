@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **CI macOS 러너**: `build-and-unit-test` 매트릭스에 `macos-latest` 추가. Ubuntu·Windows와 동일한 PowerShell 검증 스크립트를 실행한다.
+- **CI macOS 러너**: `macos-latest` 잡 하나에서 6개 TFM을 순서대로 검증한다. 결과는 Ubuntu·Windows와 동일하게 TFM별로 기록한다.
 - **`.gitattributes`**: `* text=auto eol=lf`, `*.png binary`. Windows `autocrlf` 체크아웃에서도 저장소 기준 줄바꿈을 LF 로 고정한다.
 - **CRLF 매퍼 파싱 테스트**: `XmlMapperParserTests.Parse_LineEndings_ProduceSameStatementText` (LF/CRLF).
 - **로컬 테스트 가이드**: `docs/troubleshooting.md` 에 Docker 없는 환경의 테스트 필터 추가.

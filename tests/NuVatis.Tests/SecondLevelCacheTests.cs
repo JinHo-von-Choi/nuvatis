@@ -307,10 +307,43 @@ public class SecondLevelCacheTests : IDisposable {
         Assert.Equal(4L, await observer.SelectOneAsync<long>(SelectCached.FullId));
     }
 
-    private sealed class CacheView(ICacheProvider cache) : ICacheProvider {
+    [Fact]
+    public void SharedGenerationsLeaveRoomForOneCachedResult() {
+        using var smallCache = new MemoryCacheProvider();
+        smallCache.RegisterNamespace(CachedNs, new CacheConfig { Size = 1 });
+        var factory = new SqlSessionFactory(CreateConfig(new CacheView(smallCache)), _provider);
+        using var reader = factory.OpenReadOnlySession();
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+
+        using var command = _keepAlive.CreateCommand();
+        command.CommandText = InsertItem.SqlSource;
+        Assert.Equal(1, command.ExecuteNonQuery());
+
+        Assert.Equal(4L, reader.SelectOne<long>(SelectNonCached.FullId));
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+    }
+
+    [Fact]
+    public void SharedCacheGenerationAdvancesWhenDeletingOldResultsFails() {
+        var readerFactory = new SqlSessionFactory(CreateConfig(new CacheView(_cache)), _provider);
+        var writerFactory = new SqlSessionFactory(CreateConfig(new CacheView(_cache, rejectFlush: true)), _provider);
+        using var reader = readerFactory.OpenReadOnlySession();
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+
+        using var writer = writerFactory.OpenSession();
+        Assert.Equal(1, writer.Insert(InsertItem.FullId));
+        writer.Commit();
+
+        Assert.Equal(4L, reader.SelectOne<long>(SelectCached.FullId));
+    }
+
+    private sealed class CacheView(ICacheProvider cache, bool rejectFlush = false) : ICacheProvider {
         public object? Get(string namespace_, string cacheKey) => cache.Get(namespace_, cacheKey);
         public void Put(string namespace_, string cacheKey, object value) => cache.Put(namespace_, cacheKey, value);
-        public void Flush(string namespace_) => cache.Flush(namespace_);
+        public void Flush(string namespace_) {
+            if (rejectFlush) throw new InvalidOperationException("Cached results could not be deleted.");
+            cache.Flush(namespace_);
+        }
         public void RegisterNamespace(string namespace_, CacheConfig config) => cache.RegisterNamespace(namespace_, config);
     }
 
