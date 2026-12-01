@@ -357,6 +357,18 @@ public class SecondLevelCacheTests : IDisposable {
     }
 
     [Fact]
+    public void CacheResultWriteFailureDoesNotDiscardDatabaseResult() {
+        using (var reader = new SqlSessionFactory(CreateConfig(), _provider).OpenReadOnlySession()) {
+            Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+        }
+        _cache.Flush(CachedNs);
+
+        var config = CreateConfig(new CacheView(_cache, rejectPut: true));
+        using var fallbackReader = new SqlSessionFactory(config, _provider).OpenReadOnlySession();
+        Assert.Equal(3L, fallbackReader.SelectOne<long>(SelectCached.FullId));
+    }
+
+    [Fact]
     public void ReservedMapperNamespaceDoesNotChangeOtherMappersCacheGeneration() {
         var config = CreateConfig();
         var reservedStatement = new MappedStatement {

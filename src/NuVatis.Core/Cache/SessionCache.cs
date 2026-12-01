@@ -20,19 +20,18 @@ internal sealed class SessionCache {
         lock (state) {
             if (state.Disabled) return null;
 
-            string generation;
             try {
                 state.EnsureRegistered(provider);
-                generation = provider.Get(state.GenerationNamespace, GenerationKey) as string
-                             ?? AdvanceGeneration(provider, state.GenerationNamespace);
+                var generation = provider.Get(state.GenerationNamespace, GenerationKey) as string
+                                 ?? AdvanceGeneration(provider, state.GenerationNamespace);
+
+                // An overlapping write can only publish into the generation it originally read.
+                var storageKey = $"{generation}:{key}";
+                value = provider.Get(namespaceName, storageKey);
+                return value is null ? new Read(provider, state, namespaceName, storageKey, generation) : null;
             } catch {
                 return null;
             }
-
-            // An overlapping write can only publish into the generation it originally read.
-            var storageKey = $"{generation}:{key}";
-            value = provider.Get(namespaceName, storageKey);
-            return value is null ? new Read(provider, state, namespaceName, storageKey, generation) : null;
         }
     }
 
@@ -69,14 +68,12 @@ internal sealed class SessionCache {
             lock (State) {
                 if (State.Disabled) return;
 
-                string? generation;
                 try {
-                    generation = Provider.Get(State.GenerationNamespace, GenerationKey) as string;
+                    var generation = Provider.Get(State.GenerationNamespace, GenerationKey) as string;
+                    if (generation == Generation) Provider.Put(NamespaceName, Key, value);
                 } catch {
-                    return;
+                    // The database query has already completed.
                 }
-
-                if (generation == Generation) Provider.Put(NamespaceName, Key, value);
             }
         }
     }
