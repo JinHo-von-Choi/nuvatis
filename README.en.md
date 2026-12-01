@@ -319,7 +319,9 @@ var trends  = await results.ReadListAsync<TrendData>();
 
 ## Second-Level Cache
 
-Enable `MappedStatement.UseCache` on registered SELECT statements to use the namespace-scoped second-level cache in auto-commit sessions. Set `NuVatisConfiguration.CacheProvider` and register the namespace with `RegisterNamespace`. Writes invalidate cached results after commit. Owners of external transactions call `factory.Configuration.InvalidateCache(namespaceName)` after committing.
+Use the second-level cache for repeated queries in an auto-commit session. Set `CacheProvider`, register the namespace with `RegisterNamespace`, and enable `MappedStatement.UseCache` on each SELECT you want to cache.
+
+The cache stores values such as numbers and strings, along with lists of those values. NuVatis queries the database when the result is mutable or the session has an interceptor. If you write to the database outside NuVatis, invalidate the namespace after committing. [Cache setup and invalidation](docs/getting-started/configuration.md#second-level-cache)
 
 ## EF Core Integration
 
@@ -490,15 +492,13 @@ Pack (script):
 
 ## CI/CD
 
-GitHub Actions-based CI/CD pipeline:
-
 | Workflow | Trigger | Role |
 |----------|---------|------|
-| `ci.yml` | push (main, develop), PR | Build, test, code coverage, package generation validation |
+| `ci.yml` | Push to `main` or `develop`, PR to `main` | Database and package checks run after the Windows and Linux unit tests pass. macOS unit tests run separately. |
 | `publish.yml` | `v*` tag push | Build, test, publish to NuGet.org, create GitHub Release |
-| `benchmark.yml` | push (main), PR | BenchmarkDotNet performance benchmarks and regression detection |
-| `e2e-testcontainers.yml` | push (main), PR | Testcontainers-based PostgreSQL/MySQL multi-version E2E tests |
-| `docs.yml` | push (main, docs/**) | DocFX documentation build and GitHub Pages deployment |
+| `benchmark.yml` | Changes to source, samples, benchmarks, or related files on `main`, manual | Runs BenchmarkDotNet and compares Windows query timings with a previous run. |
+| `e2e-testcontainers.yml` | Sunday at 03:00 UTC, manual | Tests against PostgreSQL 13–16, MySQL 8.0 and 8.4, and Oracle Free in containers. |
+| `docs.yml` | Documentation or source changes on `main`, manual | Builds the docs with DocFX and publishes them to GitHub Pages. |
 
 NuGet publishing uses Trusted Publishing (OIDC). No API keys are stored — GitHub Actions obtains a short-lived OIDC token to acquire a temporary NuGet.org API key at publish time.
 

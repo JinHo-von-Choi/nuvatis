@@ -46,22 +46,24 @@ using var session = factory.OpenSession();
 
 | 모드 | 동작 |
 |------|------|
-| `false` (기본) | Commit 없이 Dispose 시 자동 Rollback. 안전한 기본값 |
-| `true` | 매 실행 후 자동 커밋. 읽기 전용 세션에 적합 |
+| `false` (기본) | `Commit()` 없이 세션을 닫으면 열린 트랜잭션을 롤백한다. |
+| `true` | 쓰기 명령을 실행할 때마다 커밋한다. |
+
+쓰기 메서드를 막으려면 `OpenReadOnlySession()`으로 세션을 연다. DB에서 쓰기 권한을 막으려면 읽기 전용 계정을 사용한다.
 
 ## Command Timeout
 
-Statement 단위로 타임아웃을 설정할 수 있다. 우선순위: Statement > Session Default.
+등록된 구문의 `timeout`은 세션의 기본값보다 우선한다. 단위는 초다.
 
 ```xml
-<select id="HeavyReport" commandTimeout="120">
+<select id="HeavyReport" timeout="120">
   SELECT ... FROM large_aggregate_table ...
 </select>
 ```
 
 ## Second-Level Cache
 
-자동 커밋 세션에서 등록된 조회에 공유 캐시를 적용한다.
+여러 자동 커밋 세션에서 같은 보고서 건수를 반복해서 읽는다고 하자. `Reports` 네임스페이스를 등록한 뒤 `Reports.Count`에 `UseCache = true`를 지정하면 조회 결과를 공유할 수 있다.
 
 ```csharp
 using var cache = new MemoryCacheProvider();
@@ -86,11 +88,17 @@ using var session = factory.OpenReadOnlySession();
 var count = session.SelectOne<long>("Reports.Count");
 ```
 
-커밋된 쓰기는 해당 네임스페이스를 무효화한다. 외부 트랜잭션과 등록되지 않은 직접 SQL로 쓰기를 수행했다면 호출자가 커밋 후 `factory.Configuration.InvalidateCache(namespaceName)`을 호출한다. 이 메서드는 캐시를 비우고 커밋 전 조회 결과가 다시 저장되는 것을 막는다.
+NuVatis는 구문 ID, DB 공급자, 실행할 SQL, 반환 타입과 조회 형태로 캐시 키를 만든다. 파라미터의 값과 타입도 바인딩 순서대로 키에 넣는다. 숫자나 문자열처럼 값을 바꿀 수 없는 타입과 그 목록을 캐시할 수 있다. 목록은 복사해서 저장하고, 캐시에서 읽을 때마다 새 목록을 반환한다.
 
-같은 데이터 소스와 매퍼를 사용하는 인스턴스는 캐시 저장소를 공유할 수 있다. 사용자 정의 `ICacheProvider`는 `.nuvatis.cache.generations.`로 시작하는 예약 네임스페이스의 문자열 값도 인스턴스 간에 공유한다. 이 접두사를 사용하는 매퍼는 DB에서 직접 조회한다. 데이터 소스나 매퍼가 다른 애플리케이션에는 별도 캐시 키 공간을 사용한다.
+수정 가능한 객체를 반환하거나 캐시에서 지원하지 않는 타입을 바인딩하면 DB에서 읽는다. 인터셉터가 등록된 세션과 트랜잭션 안의 조회도 DB에서 읽는다. 직접 SQL과 스트리밍은 2차 캐시를 거치지 않는다.
 
-세대 기반 무효화를 지원하는 버전으로 순차 배포할 때는 혼용 기간 동안 모든 인스턴스의 2차 캐시를 끈다. 업그레이드를 마치면 공유 캐시를 비우고 다시 활성화한다. 저장소가 세대 갱신과 삭제를 모두 거부하면, 결과 삭제에 성공해도 다른 인스턴스에서 진행 중인 조회가 이전 결과를 다시 저장할 수 있다.
+NuVatis는 등록된 쓰기 구문을 커밋할 때 그 네임스페이스의 캐시를 비운다. 외부 트랜잭션이나 등록되지 않은 직접 SQL로 데이터를 바꿨다면 커밋 후 `factory.Configuration.InvalidateCache(namespaceName)`을 호출한다.
+
+같은 데이터 소스와 매퍼를 쓰는 인스턴스끼리 캐시를 공유한다. `ICacheProvider`를 직접 구현할 때는 `.nuvatis.cache.generations.`로 시작하는 네임스페이스의 문자열 값도 인스턴스 간에 공유한다. 매퍼가 이 접두사를 쓰면 NuVatis는 조회를 DB로 보낸다. 데이터 소스나 매퍼가 다르면 캐시를 따로 둔다.
+
+캐시 키나 캐시를 비우는 방식이 바뀌는 버전으로 순차 배포할 때는 먼저 모든 인스턴스에서 2차 캐시를 끈다. 마지막 인스턴스까지 업그레이드한 뒤 공유 캐시를 비우고 다시 켠다.
+
+캐시를 읽거나 저장하지 못하면 NuVatis는 DB 조회 결과를 반환한다. 로그에는 실패한 작업과 예외 타입을 남긴다. 캐시 세대를 갱신하지 못하면 캐시를 비웠더라도 다른 인스턴스에서 진행 중인 조회가 이전 결과를 다시 저장할 수 있다.
 
 ## Interceptors
 

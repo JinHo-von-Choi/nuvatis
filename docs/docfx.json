@@ -14,22 +14,24 @@
     "build": {
         "content": [
             {
-                "files": ["api/**.yml", "api/index.md"]
+                "files": ["api/**/*.yml", "api/*.md"]
             },
             {
                 "files": [
                     "*.md",
-                    "getting-started/**.md",
-                    "cookbook/**.md",
-                    "security/**.md",
-                    "architecture/**.md",
+                    "getting-started/**/*.md",
+                    "cookbook/**/*.md",
+                    "security/**/*.md",
+                    "architecture/**/*.md",
+                    "advanced/**/*.md",
+                    "reference/**/*.md",
                     "toc.yml"
                 ]
             }
         ],
         "resource": [
             {
-                "files": ["images/**"]
+                "files": ["images/**/*"]
             }
         ],
         "dest": "_site",

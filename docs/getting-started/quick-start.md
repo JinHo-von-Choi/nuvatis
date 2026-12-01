@@ -121,4 +121,4 @@ dotnet run
 ---
 
 > **NuVatis가 적합한지 확신이 없다면?**
-> [언제 NuVatis를 쓰지 말아야 하는가](../../README.md#when-not-to-use-nuvatis)를 먼저 읽어보세요.
+> [언제 NuVatis를 쓰지 말아야 하는가](https://github.com/JinHo-von-Choi/nuvatis#when-not-to-use-nuvatis)를 먼저 읽어보세요.

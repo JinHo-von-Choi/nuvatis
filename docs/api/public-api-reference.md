@@ -38,6 +38,8 @@ v1.0.0부터 `PublicApiAnalyzers`가 CI에서 모든 public API 변경을 감시
 | `NuVatis.Oracle` | Oracle Provider (Oracle.ManagedDataAccess.Core, Oracle 12c+) | net6.0~net11.0 |
 | `NuVatis.QueryBuilder` | jOOQ 스타일 타입 안전 SQL DSL | net6.0~net11.0 |
 | `NuVatis.QueryBuilder.Tools` | dotnet global tool — DB 스키마 스캐너 + 코드 생성기 | net8.0 |
+
+조인한 두 테이블에 `amount` 컬럼이 있다면 `Agg.Sum("o.amount")`처럼 테이블 별칭을 붙인다. SQL Server에서는 `SUM([o].[amount])`로 출력한다.
 | `NuVatis.Extensions.DependencyInjection` | ASP.NET Core DI + Health Check | net6.0~net11.0 |
 | `NuVatis.Extensions.OpenTelemetry` | OpenTelemetry 분산 추적 | net6.0~net11.0 |
 | `NuVatis.Extensions.EntityFrameworkCore` | EF Core 트랜잭션 공유 | net6.0~net11.0 |
@@ -444,6 +446,8 @@ var list = session.SelectList<User>("Users.GetAll");
 ```csharp
 ISqlSession OpenReadOnlySession()
 ```
+
+등록된 쓰기 구문, 생성 매퍼의 쓰기 메서드, `ExecuteSql`, `ExecuteSqlAsync`는 `InvalidOperationException`을 던진다. 자동 커밋으로 쓰려면 `OpenSession(autoCommit: true)`를 사용한다. 직접 작성한 조회 SQL이나 저장 프로시저에서도 쓰기를 막으려면 DB 읽기 전용 계정으로 연결한다.
 
 ---
 

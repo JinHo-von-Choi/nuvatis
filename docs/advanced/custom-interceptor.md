@@ -29,6 +29,10 @@ public interface ISqlInterceptor
 
 예외 발생 시에도 `AfterExecute`/`AfterExecuteAsync`는 반드시 호출된다. `context.Exception`에 예외가 담겨 있다.
 
+인터셉터를 등록하면 NuVatis는 매번 DB에서 조회한다. 같은 구문을 반복해서 호출해도 인터셉터에서 SQL을 확인하거나 실행을 기록할 수 있다.
+
+`SelectStream`에서 `BeforeExecuteAsync`, DB 읽기, 행 매핑 중에 오류가 나면 `AfterExecuteAsync`에서 `context.Exception`을 읽을 수 있다. 끝까지 읽거나 중간에 멈춘 경우에도 `AfterExecuteAsync`는 한 번 호출된다.
+
 ---
 
 ## InterceptorContext 프로퍼티

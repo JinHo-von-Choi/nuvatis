@@ -34,4 +34,4 @@ CQRS 패턴에서 Command(CUD)는 EF Core, Query(R)는 NuVatis로 분리하는 �
 - [Migration from Dapper](cookbook/migration-from-dapper.md)
 - [Migration from EF Core](cookbook/migration-from-efcore.md)
 - [Hybrid EF Core + NuVatis](cookbook/hybrid-efcore-nuvatis.md)
-- [CHANGELOG](../CHANGELOG.md)
+- [CHANGELOG](https://github.com/JinHo-von-Choi/nuvatis/blob/main/CHANGELOG.md)

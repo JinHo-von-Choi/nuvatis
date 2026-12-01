@@ -117,12 +117,12 @@ INSERT 쿼리를 정의한다. 반환값은 영향받은 행 수(`int`).
 
 **Auto-Increment Key 반환 — selectKey**
 
-INSERT 후 생성된 PK를 파라미터 객체에 자동 주입한다. `<selectKey>` 요소를 사용한다:
+`<selectKey>`는 INSERT 전이나 후에 키를 구해 파라미터 객체에 넣는다. SQLite의 자동 증가 키는 INSERT를 실행한 연결에서 `last_insert_rowid()`로 읽는다.
 
 ```xml
 <insert id="Insert">
   <selectKey keyProperty="Id" order="After">
-    SELECT lastval()   <!-- PostgreSQL: 마지막 생성 시퀀스 값 -->
+    SELECT last_insert_rowid()
   </selectKey>
   INSERT INTO users (user_name, email) VALUES (#{UserName}, #{Email})
 </insert>
@@ -139,9 +139,15 @@ session.Insert("UserMapper.Insert", user);
 |------|------|------|
 | `keyProperty` | 예 | PK 값을 설정할 파라미터 객체의 프로퍼티명 |
 | `order` | 아니오 | `Before` 또는 `After` (기본: `After`). INSERT 전/후 실행 시점 |
-| `resultType` | 아니오 | 반환 C# 타입명. 생략 시 반환값 타입을 그대로 사용 |
+| `resultType` | 아니오 | 키 값을 변환할 타입. CLR 타입명, `int` 같은 C# 기본 별칭, 등록한 타입 별칭을 쓸 수 있다. 생략하면 키 속성의 타입을 사용한다. |
 
-`order="Before"` 는 시퀀스 기반 DB (Oracle의 `sequence.NEXTVAL` 등)에서 INSERT 전에 키를 생성할 때 사용한다.
+`keyProperty`에 적은 속성이 없거나 읽기 전용이면 NuVatis는 INSERT 전에 오류를 낸다.
+
+`Before`는 키를 먼저 구한다. INSERT 조건이나 파라미터에서 그 값을 바로 쓸 수 있다. Oracle 시퀀스에서 키를 구하는 예는 `SELECT user_seq.NEXTVAL FROM DUAL`이다. `After`는 INSERT 다음에 키를 구한다. `resultType`을 지정하면 먼저 그 타입으로 바꾼 뒤 키 속성에 넣는다. 등록 구문과 생성 매퍼에 같은 규칙을 적용한다.
+
+배치 세션은 `Before`에서 키를 구한 뒤 INSERT를 큐에 넣는다. `After`가 필요하면 일반 세션을 사용한다. 롤백하면 DB의 변경은 취소되고 객체에 넣은 키 값은 남는다.
+
+자동 커밋에서는 `After`로 키를 읽거나 변환하기 전에 INSERT가 이미 커밋됐을 수 있다. 키를 구하지 못했을 때 INSERT도 취소하려면 트랜잭션에서 실행한다.
 
 **PostgreSQL RETURNING 방식 (대안)**
 
@@ -194,20 +200,14 @@ DELETE 쿼리를 정의한다. 반환값은 삭제된 행 수(`int`).
 
 ## resultMap
 
-컬럼-프로퍼티 매핑 규칙을 정의한다. Source Generator가 이를 기반으로 리플렉션 없는 매핑 코드를 생성한다.
+소스 생성기는 `<id>`와 `<result>`에 지정한 컬럼의 값을 C# 속성에 넣는다. 조인 결과를 관계 객체나 목록으로 읽는 방법은 별도 가이드에서 설명한다. [조인 결과를 객체에 담기](../advanced/association-collection.md)
 
 ```xml
-<resultMap id="UserResult" type="User" extends="BaseResult">
+<resultMap id="UserResult" type="User">
   <id column="user_id" property="Id" />
   <result column="user_name" property="UserName" />
   <result column="email" property="Email" />
-  <result column="status" property="Status" typeHandler="EnumStringTypeHandler`1" />
-  <association property="Department" resultMap="DepartmentResult" />
-  <collection property="Orders" resultMap="OrderResult" ofType="Order" />
-  <discriminator column="type" javaType="string">
-    <case value="premium" resultMap="PremiumUserResult" />
-    <case value="guest"   resultMap="GuestUserResult" />
-  </discriminator>
+  <result column="status" property="Status" />
 </resultMap>
 ```
 
@@ -217,11 +217,11 @@ DELETE 쿼리를 정의한다. 반환값은 삭제된 행 수(`int`).
 |------|------|------|
 | `id` | 예 | ResultMap 식별자. `<select>`의 `resultMap` 속성에서 참조 |
 | `type` | 예 | 매핑할 C# 타입명. 완전한 이름 또는 타입 별칭 |
-| `extends` | 아니오 | 상속할 다른 ResultMap id. 지정된 ResultMap의 매핑 규칙을 상속 |
+| `extends` | 아니오 | XML 파서가 읽는 상속 정보. 생성 매퍼에서 쓸 컬럼은 각각의 `resultMap`에 직접 적는다. |
 
 ### id
 
-Primary Key 컬럼을 매핑한다. `result`와 동일하게 동작하지만 Association/Collection 매핑 시 중복 제거 기준으로 사용된다.
+생성 매퍼는 `<id>`와 `<result>`를 같은 방식으로 읽는다. `ResultMapper`에서 조인 결과를 ID로 묶으려면 해당 `ResultMapping`에 `IsId = true`를 지정한다.
 
 ```xml
 <id column="user_id" property="Id" />
@@ -231,8 +231,6 @@ Primary Key 컬럼을 매핑한다. `result`와 동일하게 동작하지만 Ass
 |------|------|------|
 | `column` | 예 | DB 컬럼명 |
 | `property` | 예 | C# 프로퍼티명 |
-| `javaType` | 아니오 | 타입 힌트 (대부분 불필요) |
-| `typeHandler` | 아니오 | 적용할 TypeHandler 클래스명 |
 
 ### result
 
@@ -240,92 +238,31 @@ Primary Key 컬럼을 매핑한다. `result`와 동일하게 동작하지만 Ass
 
 ```xml
 <result column="user_name" property="UserName" />
-<result column="status" property="Status" typeHandler="EnumStringTypeHandler`1" />
+<result column="status" property="Status" />
 ```
 
 | 속성 | 필수 | 설명 |
 |------|------|------|
 | `column` | 예 | DB 컬럼명 |
 | `property` | 예 | C# 프로퍼티명 |
-| `typeHandler` | 아니오 | 적용할 TypeHandler 클래스명. 등록된 핸들러 이름과 일치해야 한다 |
 
 ### association (1:1 관계)
 
-1:1 관계 객체를 매핑한다.
-
-```xml
-<!-- ResultMap 참조 방식 -->
-<association property="Department" resultMap="DepartmentResult" columnPrefix="dept_" />
-
-<!-- 별도 SELECT 방식 (Lazy Loading) -->
-<association property="Department"
-             select="DepartmentMapper.GetById"
-             column="dept_id"
-             fetchType="lazy" />
-```
-
-| 속성 | 필수 | 설명 |
-|------|------|------|
-| `property` | 예 | 부모 객체의 C# 프로퍼티명 |
-| `resultMap` | 조건부 | 참조할 ResultMap id. `select`와 중복 불가 |
-| `columnPrefix` | 아니오 | ResultMap 참조 시, 이 프리픽스를 컬럼명에서 제거하여 매핑 |
-| `select` | 조건부 | 추가 SELECT 실행 시 Statement id. `resultMap`과 중복 불가 |
-| `column` | 조건부 | `select` 방식에서 추가 SELECT에 전달할 FK 컬럼명 |
-| `fetchType` | 아니오 | `eager`(기본) 또는 `lazy`. `lazy`는 `select` 방식에서만 유효 |
+부서나 프로필처럼 연결된 객체를 함께 읽으려면 `ResultMapDefinition.Associations`에 관계를 설정하고 `ResultMapper`를 호출한다.
 
 ### collection (1:N 관계)
 
-1:N 관계 목록을 매핑한다.
-
-```xml
-<!-- ResultMap 참조 방식 -->
-<collection property="Orders" resultMap="OrderResult" ofType="Order" />
-
-<!-- 별도 SELECT 방식 (Lazy Loading) -->
-<collection property="Orders"
-            select="OrderMapper.GetByUserId"
-            column="id"
-            ofType="Order"
-            fetchType="lazy" />
-```
-
-| 속성 | 필수 | 설명 |
-|------|------|------|
-| `property` | 예 | 부모 객체의 C# 컬렉션 프로퍼티명 (`List<T>`, `IList<T>`) |
-| `resultMap` | 조건부 | 참조할 ResultMap id |
-| `ofType` | 예 | 컬렉션 요소의 C# 타입명 |
-| `select` | 조건부 | 추가 SELECT Statement id |
-| `column` | 조건부 | 추가 SELECT에 전달할 FK 컬럼명 |
-| `fetchType` | 아니오 | `eager`(기본) 또는 `lazy` |
+조인 결과를 목록에 담으려면 `ResultMapDefinition.Collections`를 설정하고 `ResultMapper.MapRows`를 호출한다. 목록이 필요할 때만 조회하려면 별도 매퍼 메서드를 두거나 `LazyValue<T>`에 조회 함수를 넘긴다.
 
 ### discriminator (다형성 매핑)
 
-컬럼 값에 따라 다른 ResultMap을 적용한다.
-
-```xml
-<discriminator column="user_type" javaType="string">
-  <case value="premium" resultMap="PremiumUserResult" />
-  <case value="guest"   resultMap="GuestUserResult" />
-</discriminator>
-```
-
-| 속성 | 필수 | 설명 |
-|------|------|------|
-| `column` | 예 | 판별자 컬럼명 |
-| `javaType` | 예 | 컬럼의 C# 타입명 (`string`, `int` 등) |
-
-`<case>` 속성:
-
-| 속성 | 설명 |
-|------|------|
-| `value` | 판별 기준 값 |
-| `resultMap` | 적용할 ResultMap id |
-
----
+생성 매퍼는 `<discriminator>` 설정을 무시한다. 조회 결과에 따라 다른 객체 타입을 만들려면 직접 작성한 행 매퍼에서 판별 컬럼을 읽고 타입을 선택한다.
 
 ## 2차 캐시
 
 자동 커밋 세션에서 프로그래밍 방식으로 등록한 `MappedStatement`의 `UseCache`를 설정한다. `NuVatisConfiguration.CacheProvider`에 공급자를 지정하고 `RegisterNamespace`로 해당 네임스페이스를 등록한다. 트랜잭션 세션은 공유 캐시를 우회한다. 외부 트랜잭션을 커밋한 호출자는 `factory.Configuration.InvalidateCache(namespaceName)`으로 변경한 네임스페이스를 무효화한다.
+
+캐시에 저장할 수 있는 결과와 인터셉터 사용 시 동작은 [2차 캐시 설정](../getting-started/configuration.md#second-level-cache)을 참고한다.
 
 ---
 
@@ -586,24 +523,14 @@ ORDER BY ${Column}
     <id     column="id"         property="Id" />
     <result column="user_name"  property="UserName" />
     <result column="email"      property="Email" />
-    <result column="status"     property="Status" typeHandler="EnumStringTypeHandler`1" />
+    <result column="status"     property="Status" />
     <result column="created_at" property="CreatedAt" />
-    <association property="Profile" resultMap="ProfileResult" columnPrefix="p_" />
-    <collection  property="Roles"   resultMap="RoleResult" ofType="Role" />
-  </resultMap>
-
-  <resultMap id="ProfileResult" type="UserProfile">
-    <id     column="p_id"       property="Id" />
-    <result column="p_bio"      property="Bio" />
-    <result column="p_avatar"   property="AvatarUrl" />
   </resultMap>
 
   <!-- 단일 행 조회 -->
   <select id="GetById" resultMap="UserResult">
-    SELECT <include refid="userColumns" />,
-           p.id AS p_id, p.bio AS p_bio, p.avatar_url AS p_avatar
+    SELECT <include refid="userColumns" />
     FROM users u
-    LEFT JOIN profiles p ON p.user_id = u.id
     WHERE u.id = #{Id}
   </select>
 

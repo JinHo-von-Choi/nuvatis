@@ -65,7 +65,9 @@ var data = session.SelectList<Item>("Items.GetAll");
 // Dispose 시 별도 처리 없음
 ```
 
-읽기 전용 세션에 적합하다.
+`OpenSession(autoCommit: true)`에서는 조회와 쓰기를 모두 할 수 있다. 쓰기 명령은 실행할 때마다 커밋된다.
+
+`OpenReadOnlySession()`은 자동 커밋으로 조회하는 세션을 연다. NuVatis는 등록된 쓰기 구문, 생성 매퍼의 쓰기 메서드, `ExecuteSql`과 `ExecuteSqlAsync`를 인터셉터나 DB 호출 전에 거부한다. 직접 작성한 조회 SQL이나 저장 프로시저에서도 쓰기를 막으려면 DB 읽기 전용 계정으로 연결한다.
 
 ## Interceptor 실행 순서
 

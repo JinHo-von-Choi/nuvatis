@@ -322,7 +322,9 @@ var trends  = await results.ReadListAsync<TrendData>();
 
 ## Second-Level Cache
 
-자동 커밋 세션에서 등록된 SELECT의 `MappedStatement.UseCache`를 켜면 네임스페이스 단위 2차 캐시를 사용할 수 있다. `NuVatisConfiguration.CacheProvider`에 공급자를 지정하고 `RegisterNamespace`로 네임스페이스를 등록한다. 쓰기는 커밋 직후 캐시를 무효화한다. 외부 트랜잭션의 소유자는 커밋 후 `factory.Configuration.InvalidateCache(namespaceName)`을 호출한다.
+자동 커밋 세션에서 같은 조회를 반복한다면 2차 캐시를 쓸 수 있다. `CacheProvider`를 설정하고 `RegisterNamespace`로 네임스페이스를 등록한 뒤, 캐시할 SELECT에 `MappedStatement.UseCache`를 켠다.
+
+숫자나 문자열 같은 값과 그 목록을 캐시할 수 있다. 조회 결과가 수정 가능한 객체이거나 세션에 인터셉터가 등록된 경우에는 DB에서 조회한다. 외부에서 데이터를 수정했다면 커밋 후 해당 네임스페이스의 캐시를 비운다. [설정 예제와 캐시를 비우는 방법](docs/getting-started/configuration.md#second-level-cache)
 
 ## EF Core Integration
 
@@ -526,14 +528,12 @@ pack.sh는 빌드, 테스트, 패키징, 14개 패키지 검증을 자동 수행
 
 ## CI/CD
 
-GitHub Actions 기반 CI/CD 파이프라인:
-
-| Workflow | Trigger | 역할 |
+| 워크플로 | 실행 조건 | 작업 |
 |----------|---------|------|
-| `ci.yml` | push (main, develop), PR | 빌드, 테스트(최소 개수 검증), 코드 커버리지, DB E2E, 패키지 13종 개별 검증 |
+| `ci.yml` | `main`·`develop` 푸시, `main` 대상 PR | Windows와 Linux 단위 테스트를 통과하면 DB 통합 테스트와 패키지 검증을 진행한다. macOS 단위 테스트는 별도로 실행한다. |
 | `publish.yml` | `v*` 태그 push | 빌드, 테스트, NuGet.org 배포, GitHub Release 생성 |
-| `benchmark.yml` | push (main, `src/**`, `benchmarks/**`), 수동 | BenchmarkDotNet 성능 벤치마크 실행 |
-| `e2e-testcontainers.yml` | 주간(일 03:00 UTC), 수동 | Testcontainers 기반 PostgreSQL 13~16 / MySQL 8.0·8.4 멀티버전 E2E |
+| `benchmark.yml` | `main`에서 소스·샘플·벤치마크 등 관련 파일 변경, 수동 실행 | BenchmarkDotNet을 실행하고 Windows의 복합 쿼리 측정 결과를 이전 실행과 비교한다. |
+| `e2e-testcontainers.yml` | 매주 일요일 03:00 UTC, 수동 실행 | 컨테이너에서 PostgreSQL 13–16, MySQL 8.0·8.4, Oracle Free 통합 테스트를 실행한다. |
 | `docs.yml` | push (main, `docs/**`, `src/**/*.cs`, `src/**/*.csproj`), 수동 | DocFX 문서 빌드 및 GitHub Pages 배포 |
 
 NuGet 배포는 Trusted Publishing (OIDC) 방식을 사용한다. API 키를 저장하지 않고, GitHub Actions가 발급하는 단기 OIDC 토큰으로 NuGet.org 임시 API 키를 획득하여 배포한다.

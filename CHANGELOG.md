@@ -9,22 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **CI `Verify test counts` 스텝이 windows 러너에서 실패 — 서로 다른 원인 2개**: 두 번에 걸쳐 고쳤고, 둘 다 ubuntu 러너에서는 드러나지 않아 태그 push 뒤에야 발견됐다. **테스트는 매번 전부 통과한 상태였다.**
-  1. **셸 미지정**: 스텝이 `declare -A` / `[[ ]]` 등 bash 문법을 쓰는데 `shell:` 이 없어 windows-latest 의 기본 셸인 pwsh 에서 실행됐다. → `shell: bash` 명시. 같은 결함이 있던 `Verify E2E test counts` 와 `Verify package count` 도 ubuntu 전용이라 잠복해 있었으므로 선점 고쳤다.
-  2. **근본 원인 — 매 잡이 6개 TFM 을 전부 실행**: 매트릭스는 `dotnet`(설치할 SDK)만 바꿨고 실행할 **TFM 은 고정하지 않았다.** 멀티타겟 프로젝트에 `-f` 가 없으면 `dotnet test` 가 6개 TFM 을 전부 실행하고, 각 실행이 같은 TRX 를 덮어쓴다(로그에 `Total tests: 422` 가 4회 반복되는 것이 증거다). ubuntu 는 덮어쓰기가 성공하지만 windows 는 테스트 호스트가 파일 핸들을 놓지 않아 `Failed to write the results file ... being used by another process` 가 발생한다. 그 결과 **76개·422개가 전부 통과한 스위트가 `passed=0` 으로 오판**되어 잡이 실패했다.
-     → 매트릭스에 `tfm` 을 추가해 잡마다 TFM 하나만 실행하도록 고쳤고(`--framework ${{ matrix.tfm }}`), 부수적으로 결과 디렉터리도 스위트별로 분리했다. 잡당 6회 실행이 1회로 줄면서 CI 시간도 크게 준다.
-     - 결과적으로 **매트릭스 7개 잡이 모두 동일한 작업을 반복하고 있었고, SDK 버전 차이는 아무것도 검증하지 못했다.** 이제 각 잡이 해당 TFM 을 실제로 검증한다.
-  - 함께 임계값을 Release 실측 기준선으로 갱신했다(기존 150 / 390 / 70 / 15 → 165 / 415 / 72 / 14).
-  - 5. **검증 스텝의 `grep` 가 `set -e` 에 걸림**: GitHub Actions 의 bash 는 `-e` 로 돌아서, `PASSED=$(grep -oE 'passed="[0-9]+"' ...)` 가 미일치하면 exit 1 인 grep 이 루프 중간에 스크립트를 죽인다. E2E 검증 스텝은 `skipped="..."` 를 찾는데 TRX 루트에 그 속성이 없어(실제 이름은 `notExecuted`) **항상 죽었다.** 트리플이 조용히 죽어 어떤 키도 보고하지 않아, PostgreSQL 7 / MySQL 2 / SQL Server 5가 전부 통과했는데 잡이 실패했다. → 세 `grep` 에 `|| true` 를 붙이고 `notExecuted` 로 정정했다.
-  - **Windows 테스트 개수 검증**: 각 테스트 잡은 지정된 TFM 하나만 실행하고 스위트별 디렉터리에 TRX를 기록한다. 모든 운영체제에서 스위트별 통과 수를 임계값과 비교한다. net6.0과 net7.0은 호환되는 xUnit 어댑터를 사용한다.
-- **`pack.sh` 검증 단계가 `NuVatis.QueryBuilder` 에서 실패**: 글롭 `${PKG}.*.nupkg` 가 `NuVatis.QueryBuilder.Tools.*` 까지 매칭해 `du` 가 인자 2개를 받고 종료했다. `${PKG}.[0-9]*.nupkg` 로 한정했다. 또한 `dotnet test ... || true` 가 테스트 실패를 삼키던 것을 제거하고 Docker 가 필요한 카테고리(`Integration`/`E2E`/`Testcontainers`)를 필터로 제외했다. macOS 기본 bash 3.2 에서 전체 실행으로 검증했다.
+- 2차 캐시는 실제 SQL과 파라미터의 값·타입을 기준으로 조회를 구분한다. 캐시에서 목록을 읽을 때마다 새 목록을 반환한다. 결과가 수정 가능한 객체이거나 세션에 인터셉터가 있으면 DB에서 조회한다.
+- `selectKey`에 `Before`를 지정하면 키를 먼저 구한 뒤 그 값으로 INSERT를 준비한다. 키 속성이 없거나 값을 쓸 수 없으면 INSERT 전에 오류를 낸다. 배치에서 `After`가 필요하면 일반 세션을 사용한다.
+- `OpenReadOnlySession()`은 NuVatis의 쓰기 메서드와 등록된 쓰기 구문을 거부한다. 자동 커밋으로 쓰려면 `OpenSession(autoCommit: true)`를 사용한다.
+- `SelectStream`은 실행 중 생긴 오류를 종료 인터셉터에 전달한다.
+- `ResultMapper`는 `LEFT JOIN`에서 자식이 없는 행을 건너뛴다. 한 부모의 같은 목록에서 자식 ID가 반복되면 한 번만 추가한다.
+- QueryBuilder는 조인에서 별칭이 붙은 컬럼을 `별칭.컬럼`으로 출력한다. Oracle SQL에서는 테이블 별칭 앞의 `AS`를 생략한다.
+- CI는 .NET 버전별로 테스트를 실행하고 TRX를 따로 저장한다. DB 통합 테스트와 패키지 검증은 Windows와 Linux 테스트를 통과하면 시작한다. macOS 테스트는 별도로 실행한다.
+- 주간 PostgreSQL·MySQL 테스트는 공급자와 버전마다 통과 건수를 확인한다.
+- `pack.sh`는 QueryBuilder와 QueryBuilder.Tools 패키지를 구분하고 단위 테스트 실패를 그대로 반환한다.
 
 ### Added
 
-- **CI macOS 러너**: `macos-latest` 잡 하나에서 6개 TFM을 순서대로 검증한다. 결과는 Ubuntu·Windows와 동일하게 TFM별로 기록한다.
-- **`.gitattributes`**: `* text=auto eol=lf`, `*.png binary`. Windows `autocrlf` 체크아웃에서도 저장소 기준 줄바꿈을 LF 로 고정한다.
-- **CRLF 매퍼 파싱 테스트**: `XmlMapperParserTests.Parse_LineEndings_ProduceSameStatementText` (LF/CRLF).
-- **로컬 테스트 가이드**: `docs/troubleshooting.md` 에 Docker 없는 환경의 테스트 필터 추가.
+- 주간 Oracle Free 통합 테스트와 Windows 복합 쿼리 벤치마크 보고서를 추가했다.
+- `.gitattributes`로 텍스트 파일의 줄 끝을 LF로 고정하고, LF와 CRLF 매퍼가 같은 SQL을 만드는지 검사한다.
+- [Docker 없이 테스트하는 방법](docs/troubleshooting.md)을 추가했다.
 
 ## [2.8.0] - 2026-10-04
 

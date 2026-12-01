@@ -57,9 +57,11 @@ var trends  = await rs.ReadListAsync<Trend>();
 
 반복 조회에는 자동 커밋 세션과 네임스페이스별 공유 캐시를 사용할 수 있다. [등록된 조회에 캐시를 설정하는 예제](../getting-started/configuration.md#second-level-cache)를 참고한다. 캐시를 켠 네임스페이스의 쓰기와 커밋은 동일한 세션 팩토리를 통해 처리한다.
 
+간단한 조회는 캐시 키를 만드는 데 드는 시간이 DB에서 한 행을 읽는 시간보다 길 수 있다. 아래 예제에서 캐시를 켠 경우와 끈 경우를 비교할 수 있다.
+
 ## Command Timeout
 
-장시간 실행되는 쿼리의 타임아웃은 DI 설정의 `DefaultCommandTimeout`으로 전역 지정한다. XML 속성으로는 지원하지 않는다.
+기본 실행 제한 시간은 `DefaultCommandTimeout`으로 정한다. XML 매퍼를 등록 구문으로 실행할 때는 `timeout`으로 구문별 제한 시간을 정할 수 있다. SQL을 직접 넘기면 세션의 기본값을 사용한다.
 
 ```csharp
 services.AddNuVatis(options => {
@@ -137,6 +139,22 @@ object Search(object param);
 벤치마크는 `benchmarks/NuVatis.Benchmarks/DynamicSqlBuildBenchmark.cs` 에서 재현할 수 있다.
 단, 이 파일은 생성 코드에서 옮긴 미러이므로 생성 출력이 바뀌면 함께 갱신해야 한다
 (기준선 해시는 파일 주석에 기재).
+
+## Windows 복합 쿼리 샘플
+
+저장소 루트에서 다음 명령을 실행한다. 샘플은 같은 SQLite 데이터와 조회 조건으로 ADO.NET, Dapper, NuVatis 등록 구문, 소스 생성 매퍼를 비교한다. 네 방식이 같은 행을 같은 순서로 반환하면 실행 시간의 p50·p95와 관리 힙에 할당한 바이트의 중앙값을 JSON에 쓴다. 캐시를 켠 단건 조회는 측정할 때마다 캐시에서 값을 받았는지 확인하고 적중 횟수를 `CacheHits`에 기록한다.
+
+```powershell
+dotnet run --project samples/NuVatis.Sample -c Release -- --complex-query --benchmark-report query-benchmark.json
+```
+
+생성된 매퍼 코드는 Visual Studio 솔루션 탐색기의 **Dependencies → Analyzers**에서 볼 수 있다. 명령줄에서는 `dotnet build samples/NuVatis.Sample -p:EmitCompilerGeneratedFiles=true`를 실행한 뒤 `obj` 아래 `generated` 폴더를 연다.
+
+Windows 벤치마크의 JSON은 GitHub Actions 실행 화면에서 내려받을 수 있다. 이전 보고서와 실행 환경, 데이터 크기, 반복 횟수가 같으면 다음 명령으로 실행 시간과 할당량의 차이를 볼 수 있다. 쿼리 결과가 다르거나 측정 중 한 번이라도 캐시 적중에 실패하면 샘플은 오류로 끝난다.
+
+```powershell
+pwsh -NoProfile -File .github/scripts/Compare-QueryBenchmarks.ps1 -Current query-benchmark.json -Baseline previous-query-benchmark.json
+```
 
 ## 성능 비교 기준
 

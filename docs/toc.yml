@@ -1,7 +1,6 @@
 - name: Home
   href: index.md
 - name: Getting Started
-  href: getting-started/
   items:
     - name: Installation
       href: getting-started/installation.md
@@ -10,7 +9,6 @@
     - name: Configuration
       href: getting-started/configuration.md
 - name: Cookbook
-  href: cookbook/
   items:
     - name: CRUD Operations
       href: cookbook/crud-operations.md
@@ -31,7 +29,6 @@
     - name: Migration from EF Core
       href: cookbook/migration-from-efcore.md
 - name: Advanced
-  href: advanced/
   items:
     - name: Association & Collection Mapping
       href: advanced/association-collection.md
@@ -40,19 +37,16 @@
     - name: Custom Interceptor
       href: advanced/custom-interceptor.md
 - name: Security
-  href: security/
   items:
     - name: SQL Injection Prevention
       href: security/sql-injection-prevention.md
 - name: Architecture
-  href: architecture/
   items:
     - name: Source Generator
       href: architecture/source-generator.md
     - name: Session Lifecycle
       href: architecture/session-lifecycle.md
 - name: Reference
-  href: reference/
   items:
     - name: XML Mapper Tag Reference
       href: reference/xml-mapper-reference.md
@@ -60,5 +54,8 @@
       href: reference/diagnostic-codes.md
 - name: API Reference
   href: api/
+  items:
+    - name: Public API Guide
+      href: api/public-api-reference.md
 - name: Troubleshooting
   href: troubleshooting.md
