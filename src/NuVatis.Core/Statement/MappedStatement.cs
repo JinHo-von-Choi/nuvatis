@@ -44,6 +44,9 @@ public sealed class MappedStatement {
      */
     public Func<object?, (string Sql, List<System.Data.Common.DbParameter> Parameters)>? DynamicSqlBuilder { get; init; }
 
+    /// <summary>파라미터와 공급자 접두사로 동적 SQL을 구성한다.</summary>
+    public Func<object?, string, (string Sql, List<System.Data.Common.DbParameter> Parameters)>? ProviderDynamicSqlBuilder { get; init; }
+
     /**
      * resultType 쿼리용 SG 생성 행 매퍼. null이면 ColumnMapper.MapRow&lt;T&gt; 리플렉션 폴백을 사용한다.
      * Source Generator가 NuVatisTypeMappers 클래스에서 생성한 정적 메서드를 참조한다.

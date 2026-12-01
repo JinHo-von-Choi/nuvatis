@@ -33,6 +33,8 @@ public sealed class AdoTransaction : ITransaction {
     /// <summary>현재 열려 있는 DbConnection. 아직 열리지 않은 경우 null.</summary>
     public DbConnection? Connection => _connection;
 
+    internal bool HasOwnedTransaction => _ownsConnection && _transaction is not null;
+
     /**
      * 일반 모드: 커넥션을 직접 생성하고 관리한다.
      */
@@ -81,33 +83,38 @@ public sealed class AdoTransaction : ITransaction {
     /// <inheritdoc />
     public DbConnection GetConnection() {
         if (_disposed) throw new ObjectDisposedException(nameof(AdoTransaction));
+        if (!_ownsConnection) return _connection!;
 
-        if (_connection is null) {
-            _connection = _provider!.CreateConnection(_connectionString!);
-            _connection.Open();
-
-            if (!_autoCommit) {
-                _transaction = _connection.BeginTransaction();
-            }
+        var connection = _connection ?? _provider!.CreateConnection(_connectionString!);
+        try {
+            if (_connection is null) connection.Open();
+            if (!_autoCommit && _transaction is null) _transaction = connection.BeginTransaction();
+            return _connection = connection;
+        } catch {
+            _connection = null;
+            try { connection.Dispose(); } catch { /* Preserve the connection or begin error. */ }
+            throw;
         }
-
-        return _connection;
     }
 
     /// <inheritdoc />
     public async Task<DbConnection> GetConnectionAsync(CancellationToken ct = default) {
         if (_disposed) throw new ObjectDisposedException(nameof(AdoTransaction));
+        if (!_ownsConnection) return _connection!;
 
-        if (_connection is null) {
-            _connection = _provider!.CreateConnection(_connectionString!);
-            await _connection.OpenAsync(ct).ConfigureAwait(false);
-
-            if (!_autoCommit) {
-                _transaction = await _connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var connection = _connection ?? _provider!.CreateConnection(_connectionString!);
+        try {
+            if (_connection is null) await connection.OpenAsync(ct).ConfigureAwait(false);
+            if (!_autoCommit && _transaction is null) {
+                _transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
             }
+            return _connection = connection;
+        } catch {
+            _connection = null;
+            try { await connection.DisposeAsync().ConfigureAwait(false); }
+            catch { /* Preserve the connection or begin error. */ }
+            throw;
         }
-
-        return _connection;
     }
 
     /// <inheritdoc />
@@ -117,10 +124,10 @@ public sealed class AdoTransaction : ITransaction {
     public void Commit() {
         if (!_ownsConnection) return;
 
-        if (_transaction is not null) {
-            _transaction.Commit();
-            _transaction.Dispose();
+        if (_transaction is { } transaction) {
+            transaction.Commit();
             _transaction = null;
+            transaction.Dispose();
         }
     }
 
@@ -128,10 +135,10 @@ public sealed class AdoTransaction : ITransaction {
     public async Task CommitAsync(CancellationToken ct = default) {
         if (!_ownsConnection) return;
 
-        if (_transaction is not null) {
-            await _transaction.CommitAsync(ct).ConfigureAwait(false);
-            await _transaction.DisposeAsync().ConfigureAwait(false);
+        if (_transaction is { } transaction) {
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
             _transaction = null;
+            await transaction.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -139,10 +146,10 @@ public sealed class AdoTransaction : ITransaction {
     public void Rollback() {
         if (!_ownsConnection) return;
 
-        if (_transaction is not null) {
-            _transaction.Rollback();
-            _transaction.Dispose();
+        if (_transaction is { } transaction) {
+            transaction.Rollback();
             _transaction = null;
+            transaction.Dispose();
         }
     }
 
@@ -150,10 +157,10 @@ public sealed class AdoTransaction : ITransaction {
     public async Task RollbackAsync(CancellationToken ct = default) {
         if (!_ownsConnection) return;
 
-        if (_transaction is not null) {
-            await _transaction.RollbackAsync(ct).ConfigureAwait(false);
-            await _transaction.DisposeAsync().ConfigureAwait(false);
+        if (_transaction is { } transaction) {
+            await transaction.RollbackAsync(ct).ConfigureAwait(false);
             _transaction = null;
+            await transaction.DisposeAsync().ConfigureAwait(false);
         }
     }
 

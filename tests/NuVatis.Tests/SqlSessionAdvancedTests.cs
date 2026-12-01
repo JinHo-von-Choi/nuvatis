@@ -24,11 +24,14 @@ public class SqlSessionAdvancedTests : IDisposable {
 
     private sealed class TestProvider : Provider.IDbProvider {
         private readonly string _cs;
-        public TestProvider(string cs) { _cs = cs; }
+        public TestProvider(string cs, string parameterPrefix = "@") {
+            _cs = cs;
+            ParameterPrefix = parameterPrefix;
+        }
         public string Name                              => "Sqlite";
         public DbConnection CreateConnection(string cs) => new SqliteConnection(_cs);
-        public string ParameterPrefix                   => "@";
-        public string GetParameterName(int index)       => $"@p{index}";
+        public string ParameterPrefix                   { get; }
+        public string GetParameterName(int index)       => $"{ParameterPrefix}p{index}";
         public string WrapIdentifier(string name)       => $"\"{name}\"";
     }
 
@@ -74,6 +77,21 @@ public class SqlSessionAdvancedTests : IDisposable {
         config.Statements["Adv.Multi"]  = MultiStmt;
 
         _factory = new SqlSessionFactory(config, provider, null);
+    }
+
+    [Fact]
+    public async Task RegisteredStatement_UsesProviderParameterPrefix() {
+        var configuration = _factory.Configuration;
+        var statement = new MappedStatement {
+            Id = "Double", Namespace = "Adv", Type = StatementType.Select,
+            SqlSource = "SELECT #{Value} + :p0"
+        };
+        configuration.Statements.Add(statement.FullId, statement);
+        var factory = new SqlSessionFactory(configuration,
+            new TestProvider(configuration.DataSource.ConnectionString, parameterPrefix: ":"));
+
+        await using var session = factory.OpenReadOnlySession();
+        Assert.Equal(42L, await session.SelectOneAsync<long>(statement.FullId, new { Value = 21 }));
     }
 
     [Fact]

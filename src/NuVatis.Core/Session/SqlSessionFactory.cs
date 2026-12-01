@@ -59,7 +59,8 @@ public sealed class SqlSessionFactory : ISqlSessionFactory {
         var executor = new SimpleExecutor(transaction, Configuration.DefaultCommandTimeout);
         var logger   = _loggerFactory?.CreateLogger<SqlSession>();
 
-        return new SqlSession(Configuration, executor, autoCommit, _mapperFactory, logger, _interceptorPipeline);
+        return new SqlSession(Configuration, executor, autoCommit, _mapperFactory, logger, _interceptorPipeline,
+            parameterPrefix: _provider.ParameterPrefix);
     }
 
     /// <inheritdoc />
@@ -72,7 +73,8 @@ public sealed class SqlSessionFactory : ISqlSessionFactory {
         var executor = new SimpleExecutor(transaction, Configuration.DefaultCommandTimeout);
         var logger   = _loggerFactory?.CreateLogger<SqlSession>();
 
-        return new SqlSession(Configuration, executor, autoCommit: true, _mapperFactory, logger, _interceptorPipeline);
+        return new SqlSession(Configuration, executor, autoCommit: true, _mapperFactory, logger, _interceptorPipeline,
+            parameterPrefix: _provider.ParameterPrefix);
     }
 
     /// <inheritdoc />
@@ -89,7 +91,7 @@ public sealed class SqlSessionFactory : ISqlSessionFactory {
         return new SqlSession(
             Configuration, executor, autoCommit: false,
             _mapperFactory, logger, _interceptorPipeline,
-            batchExecutor);
+            batchExecutor, parameterPrefix: _provider.ParameterPrefix);
     }
 
     /**
@@ -105,6 +107,7 @@ public sealed class SqlSessionFactory : ISqlSessionFactory {
         var logger         = _loggerFactory?.CreateLogger<SqlSession>();
         var autoCommit     = transaction is null;
 
-        return new SqlSession(Configuration, executor, autoCommit, _mapperFactory, logger, _interceptorPipeline);
+        return new SqlSession(Configuration, executor, autoCommit, _mapperFactory, logger, _interceptorPipeline,
+            ownsTransaction: false, parameterPrefix: _provider.ParameterPrefix);
     }
 }

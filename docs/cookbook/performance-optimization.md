@@ -55,17 +55,7 @@ var trends  = await rs.ReadListAsync<Trend>();
 
 ## Second-Level Cache
 
-읽기 위주의 쿼리에 캐시를 적용하여 DB 부하를 줄인다. 캐시는 namespace 단위로 `<cache>` 요소로 선언한다. 개별 statement에 `useCache` 속성은 지원하지 않는다.
-
-```xml
-<cache eviction="LRU" flushInterval="600000" size="512" />
-
-<select id="GetMonthlyStats">
-  SELECT * FROM monthly_stats WHERE month = #{Month}
-</select>
-```
-
-Write 연산(Insert/Update/Delete) 실행 시 해당 namespace의 캐시가 자동 무효화된다.
+반복 조회에는 자동 커밋 세션과 네임스페이스별 공유 캐시를 사용할 수 있다. [등록된 조회에 캐시를 설정하는 예제](../getting-started/configuration.md#second-level-cache)를 참고한다. 캐시를 켠 네임스페이스의 쓰기와 커밋은 동일한 세션 팩토리를 통해 처리한다.
 
 ## Command Timeout
 

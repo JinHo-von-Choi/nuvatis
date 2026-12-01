@@ -72,11 +72,10 @@ jobs:
             9.0.x
             10.0.x
 
-      - name: Setup .NET 11 (preview/prerelease)
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-          dotnet-quality: 'preview'
 
       - name: Extract version from tag
         id: version
@@ -85,7 +84,7 @@ jobs:
           echo "VERSION=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Restore
-        run: dotnet restore NuVatis.sln
+        run: dotnet restore NuVatis.sln -p:NuGetAuditMode=all -warnaserror:NU1903,NU1904
 
       - name: Build (all TFs)
         run: |
@@ -94,22 +93,9 @@ jobs:
             --no-restore \
             /p:Version=${{ steps.version.outputs.VERSION }}
 
-      - name: Test — Generators (${{ matrix.tfm }})
-        run: |
-          dotnet test tests/NuVatis.Generators.Tests/ \
-            --configuration Release \
-            --framework ${{ matrix.tfm }} \
-            --no-restore \
-            --verbosity normal
-
-      - name: Test — Core (${{ matrix.tfm }})
-        run: |
-          dotnet test tests/NuVatis.Tests/ \
-            --configuration Release \
-            --framework ${{ matrix.tfm }} \
-            --no-restore \
-            --verbosity normal \
-            --filter "Category!=E2E"
+      - name: Run and verify unit tests
+        shell: pwsh
+        run: ./.github/scripts/Invoke-UnitTests.ps1 -Framework ${{ matrix.tfm }}
 
   ##############################################################################
   # Job 2: Pack — 모든 TF 테스트 통과 후 전체 멀티타겟 패키지 생성
@@ -137,11 +123,10 @@ jobs:
             9.0.x
             10.0.x
 
-      - name: Setup .NET 11 (preview/prerelease)
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-          dotnet-quality: 'preview'
 
       - name: Extract version from tag
         id: version
@@ -193,6 +178,10 @@ jobs:
             exit 1
           fi
           echo "All ${#EXPECTED[@]} packages verified."
+
+      - name: Verify packaged mapper with .NET 8 and .NET 11 SDKs
+        shell: pwsh
+        run: ./.github/scripts/Test-NuGetConsumer.ps1 -PackageDirectory ./nupkg -Version '${{ steps.version.outputs.VERSION }}'
 
       - name: Upload packages as artifact
         uses: actions/upload-artifact@v7

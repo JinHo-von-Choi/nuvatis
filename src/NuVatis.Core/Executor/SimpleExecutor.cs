@@ -20,6 +20,8 @@ public sealed class SimpleExecutor : IExecutor {
     private readonly int?           _defaultCommandTimeout;
     private bool                    _disposed;
 
+    internal bool HasOwnedTransaction => _transaction.HasOwnedTransaction;
+
     /// <summary>SimpleExecutor 인스턴스를 초기화한다.</summary>
     public SimpleExecutor(AdoTransaction transaction, int? defaultCommandTimeout = null) {
         _transaction           = transaction;

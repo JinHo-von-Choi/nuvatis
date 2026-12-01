@@ -103,11 +103,14 @@ public static class ParameterEmitter {
         ParsedStatement statement,
         string providerParameterPrefix,
         IReadOnlyDictionary<string, string>? paramTypeMap,
-        TypedPropertyAccess? typedAccess) {
+        TypedPropertyAccess? typedAccess,
+        bool useProviderPrefix = false) {
 
         var sb = new StringBuilder(2048);
 
-        sb.AppendLine($"        private static (string Sql, System.Collections.Generic.List<System.Data.Common.DbParameter> Parameters) BuildSql_{SanitizeId(statement.Id)}(object? __param_)");
+        var prefixParameter = useProviderPrefix ? ", string __prefix_" : "";
+        var parameterNamePrefix = useProviderPrefix ? "__prefix_ + \"p\"" : $"\"{Escape(providerParameterPrefix)}p\"";
+        sb.AppendLine($"        private static (string Sql, System.Collections.Generic.List<System.Data.Common.DbParameter> Parameters) BuildSql_{SanitizeId(statement.Id)}(object? __param_{prefixParameter})");
         sb.AppendLine("        {");
         sb.AppendLine("            var __sb_     = new System.Text.StringBuilder(256);");
         sb.AppendLine("            var __params_ = new System.Collections.Generic.List<System.Data.Common.DbParameter>();");
@@ -124,7 +127,7 @@ public static class ParameterEmitter {
         if (typedAccess is not null)
             sb.AppendLine("            " + typedAccess.BuildLocalDeclaration("__param_"));
 
-        EmitLambdaNode(sb, statement.RootNode, "__param_", providerParameterPrefix, 3, typedAccess);
+        EmitLambdaNode(sb, statement.RootNode, "__param_", parameterNamePrefix, 3, typedAccess);
 
         sb.AppendLine("            return (__sb_.ToString(), __params_);");
         sb.AppendLine("        }");
@@ -489,9 +492,11 @@ public static class ParameterEmitter {
     internal static string EmitDynamicBuilderLambda(
         ParsedSqlNode rootNode,
         string paramPrefix,
-        TypedPropertyAccess? typedAccess) {
+        TypedPropertyAccess? typedAccess,
+        bool useProviderPrefix = false) {
         var sb = new StringBuilder(2048);
-        sb.AppendLine("static (__param_) =>");
+        var parameterNamePrefix = useProviderPrefix ? "__prefix_ + \"p\"" : $"\"{Escape(paramPrefix)}p\"";
+        sb.AppendLine(useProviderPrefix ? "static (object? __param_, string __prefix_) =>" : "static (__param_) =>");
         sb.AppendLine("        {");
         sb.AppendLine("            var __sb_     = new System.Text.StringBuilder(256);");
         sb.AppendLine("            var __params_ = new System.Collections.Generic.List<System.Data.Common.DbParameter>();");
@@ -508,7 +513,7 @@ public static class ParameterEmitter {
         if (typedAccess is not null)
             sb.AppendLine("            " + typedAccess.BuildLocalDeclaration("__param_"));
 
-        EmitLambdaNode(sb, rootNode, "__param_", paramPrefix, 3, typedAccess);
+        EmitLambdaNode(sb, rootNode, "__param_", parameterNamePrefix, 3, typedAccess);
         sb.AppendLine("            return (__sb_.ToString(), __params_);");
         sb.Append("        }");
         return sb.ToString();
@@ -535,7 +540,7 @@ public static class ParameterEmitter {
             case ParameterNode param when !param.IsStringSubstitution: {
                 var propAccess = BuildLambdaNestedAccess(paramVar, param.Name, typed);
                 sb.AppendLine($"{sp}{{");
-                sb.AppendLine($"{sp}    var __pn_ = \"{prefix}p\" + __idx_++;");
+                sb.AppendLine($"{sp}    var __pn_ = {prefix} + __idx_++;");
                 sb.AppendLine($"{sp}    __sb_.Append(__pn_);");
                 sb.AppendLine($"{sp}    __params_.Add(NuVatis.Binding.ParameterBinder.CreateParameter(");
                 // 정적 접근은 string?/int? 로 좁혀지므로 object? 로 넓혀야 ?? DBNull.Value 가 성립한다
@@ -706,7 +711,7 @@ public static class ParameterEmitter {
                     valueExpr = itemVar;
                 }
                 sb.AppendLine($"{sp}{{");
-                sb.AppendLine($"{sp}    var __pn_ = \"{prefix}p\" + __idx_++;");
+                sb.AppendLine($"{sp}    var __pn_ = {prefix} + __idx_++;");
                 sb.AppendLine($"{sp}    __sb_.Append(__pn_);");
                 sb.AppendLine($"{sp}    __params_.Add(NuVatis.Binding.ParameterBinder.CreateParameter(");
                 sb.AppendLine($"{sp}        __pn_, {valueExpr} ?? System.DBNull.Value));");

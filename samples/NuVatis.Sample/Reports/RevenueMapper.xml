@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<mapper namespace="NuVatis.Sample.IRevenueMapper">
+  <resultMap id="Revenue" type="NuVatis.Sample.RevenueRow">
+    <result column="region_name" property="RegionName" />
+    <result column="customer_id" property="CustomerId" />
+    <result column="order_count" property="OrderCount" />
+    <result column="revenue_cents" property="RevenueCents" />
+    <result column="rank_no" property="RankNo" />
+  </resultMap>
+  <select id="FindTopCustomers" resultMap="Revenue">
+    WITH order_totals AS (
+      SELECT o.id, o.customer_id, SUM(l.quantity * p.price_cents) AS revenue_cents
+      FROM sales_order o
+      JOIN order_line l ON l.order_id = o.id
+      JOIN product p ON p.id = l.product_id
+      WHERE o.order_day &gt;= #{MinimumDay} AND o.status = 'completed'
+      GROUP BY o.id, o.customer_id
+    ),
+    customer_totals AS (
+      SELECT c.region_name, c.id AS customer_id, COUNT(*) AS order_count,
+             SUM(t.revenue_cents) AS revenue_cents
+      FROM customer c
+      JOIN order_totals t ON t.customer_id = c.id
+      GROUP BY c.region_name, c.id
+    ),
+    ranked AS (
+      SELECT *, ROW_NUMBER() OVER (
+        PARTITION BY region_name ORDER BY revenue_cents DESC, customer_id
+      ) AS rank_no
+      FROM customer_totals
+    )
+    SELECT region_name, customer_id, order_count, revenue_cents, rank_no
+    FROM ranked
+    WHERE rank_no &lt;= 10
+    ORDER BY region_name, rank_no
+  </select>
+</mapper>

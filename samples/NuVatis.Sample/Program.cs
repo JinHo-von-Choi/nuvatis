@@ -17,6 +17,11 @@ using NuVatis.Transaction;
  * @date   2026-02-24
  */
 
+if (args is ["--complex-query"]) {
+    NuVatis.Sample.ComplexQuerySample.Run();
+    return;
+}
+
 Console.WriteLine("=== NuVatis Sample Application ===\n");
 
 var provider = new SqliteProvider();

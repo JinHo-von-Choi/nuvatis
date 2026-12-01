@@ -256,7 +256,7 @@ factory.AddInterceptor(new MetricsInterceptor());
 |------|------|
 | N+1 쿼리 | JOIN + resultMap으로 단일 쿼리화 |
 | 결과 전체 메모리 적재 | `SelectStream<T>` 사용 |
-| 불필요한 캐시 미적용 | `<cache>` + `useCache="true"` 추가 |
+| 불필요한 캐시 미적용 | [자동 커밋 조회에 2차 캐시 설정](getting-started/configuration.md#second-level-cache) |
 | `commandTimeout` 부족 | 복잡한 쿼리에 개별 타임아웃 설정 |
 
 ### 메모리 사용량이 높다

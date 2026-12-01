@@ -120,8 +120,6 @@ public interface IUserMapper {
 <?xml version="1.0" encoding="utf-8" ?>
 <mapper namespace="Sample.Mappers.IUserMapper">
 
-  <cache eviction="LRU" flushInterval="600000" size="512" />
-
   <resultMap id="UserResult" type="User">
     <id column="id" property="Id" />
     <result column="user_name" property="UserName" />
@@ -209,6 +207,12 @@ session.Commit();
 ```
 
 ## Benchmark
+
+The revenue sample joins four tables and ranks customers by region. It checks result parity and prints p50, p95 and managed allocations for the NuVatis XML mapper and ADO.NET.
+
+```bash
+dotnet run --project samples/NuVatis.Sample -c Release -p:FastTest=true -- --complex-query
+```
 
 NuVatis, Dapper, and EF Core were compared across 60 scenarios using BenchmarkDotNet. Below is a summary of representative results.
 
@@ -315,18 +319,7 @@ var trends  = await results.ReadListAsync<TrendData>();
 
 ## Second-Level Cache
 
-Namespace-scoped LRU cache. Cache hits bypass the database entirely. Insert/Update/Delete operations automatically invalidate the cache for the affected namespace.
-
-XML configuration:
-```xml
-<cache eviction="LRU" flushInterval="600000" size="512" />
-
-<select id="GetMonthlyStats" resultMap="StatsResult" useCache="true">
-    SELECT ... FROM monthly_stats WHERE month = #{Month}
-</select>
-```
-
-Replaceable with external caches such as Redis via the `ICacheProvider` interface.
+Enable `MappedStatement.UseCache` on registered SELECT statements to use the namespace-scoped second-level cache in auto-commit sessions. Set `NuVatisConfiguration.CacheProvider` and register the namespace with `RegisterNamespace`. Writes invalidate cached results after commit. Owners of external transactions call `factory.Configuration.InvalidateCache(namespaceName)` after committing.
 
 ## EF Core Integration
 
@@ -472,7 +465,7 @@ XML schema files are bundled with the NuVatis.Core package. Use them in your IDE
 
 | Schema | Description |
 |--------|-------------|
-| `schemas/nuvatis-mapper.xsd` | Mapper XML schema (select, insert, update, delete, resultMap, cache, dynamic SQL) |
+| `schemas/nuvatis-mapper.xsd` | Mapper XML schema (select, insert, update, delete, resultMap, dynamic SQL) |
 | `schemas/nuvatis-config.xsd` | Configuration XML schema |
 
 ## Build & Test

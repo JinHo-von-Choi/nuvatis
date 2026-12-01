@@ -180,7 +180,7 @@ private static (string Sql, List<DbParameter> Parameters) BuildSql_Search(object
 
 조립 절감폭 829 ns 이 전체 쿼리의 약 3% 에 불과하다. 네트워크 DB(왕복 0.5~5 ms)
 에서는 상대 이득이 1% 미만으로 내려간다. `SqlSession.BuildSql` 은 SQL 문자열을
-캐시하지 않아 매 실행마다 이 비용을 내지만, 결과 캐시 히트 시에는 건너뛴다.
+캐시하지 않아 매 실행마다 조립한다. 자동 커밋 세션에서 2차 캐시를 사용하는 등록 조회는 캐시 적중 시 SQL 조립을 건너뛴다.
 
 ## MappingEmitter — 지원 타입
 

@@ -11,6 +11,9 @@ namespace NuVatis.Session;
 /// </summary>
 public interface ISqlSession : IDisposable, IAsyncDisposable {
 
+    /// <summary>생성된 SQL의 바인드 변수에 사용할 접두사.</summary>
+    string ParameterPrefix => "@";
+
     /// <summary>단일 행을 조회하여 <typeparamref name="T"/>로 매핑한다. 결과가 없으면 <c>default(T)</c>를 반환한다.</summary>
     /// <typeparam name="T">결과 매핑 대상 타입.</typeparam>
     /// <param name="statementId">XML 매퍼의 statement id. 형식: <c>Namespace.Id</c></param>
@@ -205,7 +208,7 @@ public interface ISqlSession : IDisposable, IAsyncDisposable {
 
     /// <summary>
     /// SG 생성 프록시가 사전 빌드한 SQL로 INSERT/UPDATE/DELETE를 실행한다.
-    /// statementId는 인터셉터 컨텍스트에만 사용되며, 레지스트리 조회를 수행하지 않는다.
+    /// 등록된 statementId와 일치하는 경우 해당 네임스페이스의 2차 캐시를 무효화한다.
     /// </summary>
     /// <param name="statementId">인터셉터 컨텍스트용 statement id. 형식: <c>Namespace.Id</c></param>
     /// <param name="sql">이미 빌드된 실행 SQL 문자열.</param>

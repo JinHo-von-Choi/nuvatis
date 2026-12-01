@@ -187,6 +187,72 @@ public class BatchSessionTests : IDisposable {
         Assert.Equal(0, session.FlushStatements());
     }
 
+    [Fact]
+    public void Rollback_DiscardsPendingBatch() {
+        var factory = new SqlSessionFactory(_config, _provider);
+        using var session = factory.OpenBatchSession();
+
+        InsertItem(session, "discarded", 1);
+        session.Rollback();
+        session.Commit();
+        Assert.Equal(0L, CountRows());
+
+        InsertItem(session, "saved", 2);
+        session.Commit();
+        Assert.Equal(1L, CountRows());
+    }
+
+    [Fact]
+    public async Task RollbackAsync_DiscardsPendingBatch() {
+        var factory = new SqlSessionFactory(_config, _provider);
+        await using var session = factory.OpenBatchSession();
+
+        await session.InsertAsync(InsertStmt.FullId, new { Name = "discarded", Value = 1 });
+        await session.RollbackAsync();
+        await session.CommitAsync();
+
+        Assert.Equal(0L, CountRows());
+    }
+
+    [Fact]
+    public async Task FailedFlush_RequiresRollbackBeforeReusingSession() {
+        var factory = new SqlSessionFactory(_config, _provider);
+        await using var session = factory.OpenBatchSession();
+
+        InsertItem(session, "valid", 1);
+        await session.InsertAsync(InsertStmt.FullId, new { Name = (string?)null, Value = 2 });
+        await Assert.ThrowsAsync<SqliteException>(() => session.FlushStatementsAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.CommitAsync());
+        await session.RollbackAsync();
+        Assert.Equal(0L, CountRows());
+
+        InsertItem(session, "recovered", 3);
+        await session.CommitAsync();
+        Assert.Equal(1L, CountRows());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionReuse_StartsNewTransactionAfterCommit(bool asynchronous) {
+        var factory = new SqlSessionFactory(_config, _provider);
+        await using var session = factory.OpenSession();
+
+        if (asynchronous) {
+            await session.InsertAsync(InsertStmt.FullId, new { Name = "committed", Value = 1 });
+            await session.CommitAsync();
+            await session.InsertAsync(InsertStmt.FullId, new { Name = "discarded", Value = 2 });
+            await session.RollbackAsync();
+        } else {
+            InsertItem(session, "committed", 1);
+            session.Commit();
+            InsertItem(session, "discarded", 2);
+            session.Rollback();
+        }
+
+        Assert.Equal(1L, CountRows());
+    }
+
     public void Dispose() {
         _keepAlive.Dispose();
     }

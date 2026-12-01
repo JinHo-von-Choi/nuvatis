@@ -123,8 +123,6 @@ public interface IUserMapper {
 <?xml version="1.0" encoding="utf-8" ?>
 <mapper namespace="Sample.Mappers.IUserMapper">
 
-  <cache eviction="LRU" flushInterval="600000" size="512" />
-
   <resultMap id="UserResult" type="User">
     <id column="id" property="Id" />
     <result column="user_name" property="UserName" />
@@ -212,6 +210,12 @@ session.Commit();
 ```
 
 ## Benchmark
+
+복합 집계 샘플은 4개 테이블을 조인하고 지역별 상위 고객 매출을 계산한다. 동일한 결과를 확인한 뒤 NuVatis XML 매퍼와 ADO.NET의 p50, p95, 관리 힙 할당량을 출력한다.
+
+```bash
+dotnet run --project samples/NuVatis.Sample -c Release -p:FastTest=true -- --complex-query
+```
 
 BenchmarkDotNet으로 NuVatis, Dapper, EF Core를 60개 시나리오에서 비교 측정했다. 아래는 대표 시나리오의 요약이다.
 
@@ -318,18 +322,7 @@ var trends  = await results.ReadListAsync<TrendData>();
 
 ## Second-Level Cache
 
-Namespace 단위 LRU 캐시. Select 시 캐시 히트하면 DB를 건너뛴다. Insert/Update/Delete 실행 시 해당 namespace 캐시를 자동 무효화한다.
-
-XML 설정:
-```xml
-<cache eviction="LRU" flushInterval="600000" size="512" />
-
-<select id="GetMonthlyStats" resultMap="StatsResult" useCache="true">
-    SELECT ... FROM monthly_stats WHERE month = #{Month}
-</select>
-```
-
-ICacheProvider 인터페이스를 통해 Redis 등 외부 캐시로 교체 가능하다.
+자동 커밋 세션에서 등록된 SELECT의 `MappedStatement.UseCache`를 켜면 네임스페이스 단위 2차 캐시를 사용할 수 있다. `NuVatisConfiguration.CacheProvider`에 공급자를 지정하고 `RegisterNamespace`로 네임스페이스를 등록한다. 쓰기는 커밋 직후 캐시를 무효화한다. 외부 트랜잭션의 소유자는 커밋 후 `factory.Configuration.InvalidateCache(namespaceName)`을 호출한다.
 
 ## EF Core Integration
 
@@ -476,7 +469,7 @@ NuVatis.Core 패키지에 XML 스키마 파일이 포함되어 있다. IDE에서
 
 | Schema | Description |
 |--------|------------|
-| `schemas/nuvatis-mapper.xsd` | Mapper XML 스키마 (select, insert, update, delete, resultMap, cache, dynamic SQL) |
+| `schemas/nuvatis-mapper.xsd` | Mapper XML 스키마 (select, insert, update, delete, resultMap, dynamic SQL) |
 | `schemas/nuvatis-config.xsd` | Configuration XML 스키마 |
 
 ## Build & Test

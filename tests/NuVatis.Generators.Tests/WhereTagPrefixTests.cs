@@ -48,9 +48,12 @@ public class WhereTagPrefixTests {
     // 실행 하네스
     // ─────────────────────────────────────────────
 
-    private static (string Static, string Lambda) RunBothPaths(ParsedStatement stmt, object? param) {
-        var staticMethod = ParameterEmitter.EmitBuildSqlStaticMethod(stmt, "@");
-        var lambda       = ParameterEmitter.EmitDynamicBuilderLambda(stmt.RootNode, "@");
+    private static (string Static, string Lambda) RunBothPaths(ParsedStatement stmt, object? param, string? providerPrefix = null) {
+        var useProviderPrefix = providerPrefix is not null;
+        var staticMethod = ParameterEmitter.EmitBuildSqlStaticMethod(stmt, "@", null, null, useProviderPrefix);
+        var lambda = ParameterEmitter.EmitDynamicBuilderLambda(stmt.RootNode, "@", null, useProviderPrefix);
+        var prefixArg = useProviderPrefix ? ", prefix" : "";
+        var delegatePrefix = useProviderPrefix ? "string, " : "";
 
         var wrapper = new StringBuilder();
         wrapper.AppendLine("using System;");
@@ -58,9 +61,9 @@ public class WhereTagPrefixTests {
         wrapper.AppendLine("using System.Data.Common;");
         wrapper.AppendLine("public static class Probe {");
         wrapper.AppendLine(staticMethod);
-        wrapper.AppendLine("    public static string Static(object? p) => BuildSql_" + Sanitize(stmt.Id) + "(p).Sql;");
-        wrapper.AppendLine("    public static string Lambda(object? p) => Build(p).Item1;");
-        wrapper.AppendLine("    static Func<object?, (string, List<DbParameter>)> Build = " + lambda.TrimEnd() + ";");
+        wrapper.AppendLine($"    public static string Static(object? p, string prefix) => BuildSql_{Sanitize(stmt.Id)}(p{prefixArg}).Sql;");
+        wrapper.AppendLine($"    public static string Lambda(object? p, string prefix) => Build(p{prefixArg}).Item1;");
+        wrapper.AppendLine($"    static Func<object?, {delegatePrefix}(string, List<DbParameter>)> Build = {lambda.TrimEnd()};");
         wrapper.AppendLine("}");
 
         var references = new MetadataReference[] {
@@ -84,8 +87,19 @@ public class WhereTagPrefixTests {
                 emitResult.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
 
         var probe = Assembly.Load(ms.ToArray()).GetType("Probe")!;
-        return ((string)probe.GetMethod("Static")!.Invoke(null, new object?[] { param })!,
-                (string)probe.GetMethod("Lambda")!.Invoke(null, new object?[] { param })!);
+        var arguments = new object?[] { param, providerPrefix ?? "@" };
+        return ((string)probe.GetMethod("Static")!.Invoke(null, arguments)!,
+                (string)probe.GetMethod("Lambda")!.Invoke(null, arguments)!);
+    }
+
+    [Fact]
+    public void GeneratedWhere_UsesRuntimeProviderPrefixInBothBuilders() {
+        var statement = StatementWith(Cond("Name != null", "AND ", "Name"),
+                                      Cond("MinAge != null", "AND ", "MinAge"));
+        var (proxy, registry) = RunBothPaths(statement, new SearchParam { Name = "Ada", MinAge = 30 }, ":");
+
+        Assert.Contains("WHERE Name = :p0 AND MinAge = :p1", proxy);
+        Assert.Equal(proxy, registry);
     }
 
     private static string Sanitize(string id) {

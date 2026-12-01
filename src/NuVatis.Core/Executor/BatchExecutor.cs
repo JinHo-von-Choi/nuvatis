@@ -20,6 +20,7 @@ public sealed class BatchExecutor : IDisposable, IAsyncDisposable {
     private readonly AdoTransaction  _transaction;
     private readonly List<BatchItem> _batch = new();
     private bool                     _disposed;
+    private bool                     _flushFailed;
 
     /// <summary>BatchExecutor 인스턴스를 초기화한다.</summary>
     public BatchExecutor(AdoTransaction transaction) {
@@ -31,49 +32,88 @@ public sealed class BatchExecutor : IDisposable, IAsyncDisposable {
 
     /// <summary>쿼리를 배치에 추가한다.</summary>
     public void Add(MappedStatement statement, string sql, IReadOnlyList<DbParameter> parameters) {
+        EnsureUsable();
         _batch.Add(new BatchItem(statement, sql, parameters));
     }
 
     /// <summary>배치에 쌓인 쿼리를 일괄 실행하고 총 영향 행수를 반환한다.</summary>
     public int Flush() {
+        EnsureUsable();
         if (_batch.Count == 0) return 0;
 
-        var connection    = _transaction.GetConnection();
-        var dbTransaction = _transaction.GetDbTransaction();
+        try {
+            var connection    = _transaction.GetConnection();
+            var dbTransaction = _transaction.GetDbTransaction();
 
 #if NET8_0_OR_GREATER
-        if (connection.CanCreateBatch) {
-            return FlushWithDbBatch(connection, dbTransaction);
-        }
+            if (connection.CanCreateBatch) {
+                return FlushWithDbBatch(connection, dbTransaction);
+            }
 #endif
 
-        return FlushSequential(connection, dbTransaction);
+            return FlushSequential(connection, dbTransaction);
+        } catch {
+            _flushFailed = true;
+            throw;
+        }
     }
 
     /// <summary>배치에 쌓인 쿼리를 비동기로 일괄 실행하고 총 영향 행수를 반환한다.</summary>
     public async Task<int> FlushAsync(CancellationToken ct = default) {
+        EnsureUsable();
         if (_batch.Count == 0) return 0;
 
-        var connection    = await _transaction.GetConnectionAsync(ct).ConfigureAwait(false);
-        var dbTransaction = _transaction.GetDbTransaction();
+        try {
+            var connection    = await _transaction.GetConnectionAsync(ct).ConfigureAwait(false);
+            var dbTransaction = _transaction.GetDbTransaction();
 
 #if NET8_0_OR_GREATER
-        if (connection.CanCreateBatch) {
-            return await FlushWithDbBatchAsync(connection, dbTransaction, ct).ConfigureAwait(false);
-        }
+            if (connection.CanCreateBatch) {
+                return await FlushWithDbBatchAsync(connection, dbTransaction, ct).ConfigureAwait(false);
+            }
 #endif
 
-        return await FlushSequentialAsync(connection, dbTransaction, ct).ConfigureAwait(false);
+            return await FlushSequentialAsync(connection, dbTransaction, ct).ConfigureAwait(false);
+        } catch {
+            _flushFailed = true;
+            throw;
+        }
     }
 
     /// <summary>트랜잭션을 커밋한다.</summary>
-    public void Commit()   => _transaction.Commit();
+    public void Commit() {
+        EnsureUsable();
+        _transaction.Commit();
+    }
     /// <summary>트랜잭션을 비동기로 커밋한다.</summary>
-    public Task CommitAsync(CancellationToken ct = default) => _transaction.CommitAsync(ct);
+    public Task CommitAsync(CancellationToken ct = default) {
+        EnsureUsable();
+        return _transaction.CommitAsync(ct);
+    }
     /// <summary>트랜잭션을 롤백한다.</summary>
-    public void Rollback()  => _transaction.Rollback();
+    public void Rollback() {
+        DiscardPending();
+        _flushFailed = true;
+        _transaction.Rollback();
+        _flushFailed = false;
+    }
     /// <summary>트랜잭션을 비동기로 롤백한다.</summary>
-    public Task RollbackAsync(CancellationToken ct = default) => _transaction.RollbackAsync(ct);
+    public async Task RollbackAsync(CancellationToken ct = default) {
+        DiscardPending();
+        _flushFailed = true;
+        await _transaction.RollbackAsync(ct).ConfigureAwait(false);
+        _flushFailed = false;
+    }
+
+    internal void EnsureUsable() {
+        if (_flushFailed) {
+            throw new InvalidOperationException("Roll back the transaction after a failed batch flush.");
+        }
+    }
+
+    internal void DiscardPending() {
+        _batch.Clear();
+    }
 
 #if NET8_0_OR_GREATER
     /**
@@ -179,6 +219,7 @@ public sealed class BatchExecutor : IDisposable, IAsyncDisposable {
     public void Dispose() {
         if (_disposed) return;
         _disposed = true;
+        DiscardPending();
         _transaction.Dispose();
     }
 
@@ -186,6 +227,7 @@ public sealed class BatchExecutor : IDisposable, IAsyncDisposable {
     public async ValueTask DisposeAsync() {
         if (_disposed) return;
         _disposed = true;
+        DiscardPending();
         await _transaction.DisposeAsync().ConfigureAwait(false);
     }
 

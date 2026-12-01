@@ -28,14 +28,19 @@ public sealed class SqlSession : ISqlSession {
     private readonly Func<Type, ISqlSession, object>? _mapperFactory;
     private readonly InterceptorPipeline? _interceptorPipeline;
     private readonly ILogger? _logger;
+    private readonly string _parameterPrefix;
     private readonly bool _autoCommit;
+    private readonly bool _ownsTransaction;
+    private HashSet<string>? _dirtyCacheNamespaces;
 
     private int  _isBusy;
-    private bool _committed;
     private bool _disposed;
 
     /// <inheritdoc />
     public bool IsBatchMode => _batchExecutor is not null;
+
+    /// <inheritdoc />
+    public string ParameterPrefix => _parameterPrefix;
 
     internal SqlSession(
         NuVatisConfiguration configuration,
@@ -44,10 +49,14 @@ public sealed class SqlSession : ISqlSession {
         Func<Type, ISqlSession, object>? mapperFactory = null,
         ILogger? logger = null,
         InterceptorPipeline? interceptorPipeline = null,
-        BatchExecutor? batchExecutor = null) {
+        BatchExecutor? batchExecutor = null,
+        bool ownsTransaction = true,
+        string parameterPrefix = "@") {
         _configuration       = configuration;
         _executor            = executor;
+        _parameterPrefix     = parameterPrefix;
         _autoCommit          = autoCommit;
+        _ownsTransaction     = ownsTransaction;
         _mapperFactory       = mapperFactory;
         _logger              = logger;
         _interceptorPipeline = interceptorPipeline;
@@ -60,7 +69,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<T?>(statement, parameter, out var cached)) return cached;
+            if (TryGetCached<T?>(statement, parameter, out var cached, out var cacheRead)) return cached;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -70,7 +79,7 @@ public sealed class SqlSession : ISqlSession {
 
             var result = ExecuteTimed(ctx,
                 () => _executor.SelectOne(statement, ctx.Sql, ctx.Parameters, rowMapper));
-            PutCache(statement, parameter, result);
+            PutCache(cacheRead, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -83,7 +92,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<T?>(statement, parameter, out var cached)) return cached;
+            if (TryGetCached<T?>(statement, parameter, out var cached, out var cacheRead)) return cached;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -94,7 +103,7 @@ public sealed class SqlSession : ISqlSession {
             var result = await ExecuteTimedAsync(ctx,
                 () => _executor.SelectOneAsync(statement, ctx.Sql, ctx.Parameters, rowMapper, ct), ct)
                 .ConfigureAwait(false);
-            PutCache(statement, parameter, result);
+            PutCache(cacheRead, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -107,7 +116,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<IList<T>>(statement, parameter, out var cached)) return cached!;
+            if (TryGetCached<IList<T>>(statement, parameter, out var cached, out var cacheRead)) return cached!;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -117,7 +126,7 @@ public sealed class SqlSession : ISqlSession {
 
             var result = ExecuteTimed(ctx,
                 () => _executor.SelectList(statement, ctx.Sql, ctx.Parameters, rowMapper));
-            PutCache(statement, parameter, result);
+            PutCache(cacheRead, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -130,7 +139,7 @@ public sealed class SqlSession : ISqlSession {
         EnsureNotBusy();
         try {
             var statement = ResolveStatement(statementId);
-            if (TryGetCached<IList<T>>(statement, parameter, out var cached)) return cached!;
+            if (TryGetCached<IList<T>>(statement, parameter, out var cached, out var cacheRead)) return cached!;
 
             var (sql, parameters) = BuildSql(statement, parameter);
             var ctx               = CreateInterceptorContext(statement, sql, parameters, parameter);
@@ -141,7 +150,7 @@ public sealed class SqlSession : ISqlSession {
             var result = await ExecuteTimedAsync(ctx,
                 () => _executor.SelectListAsync(statement, ctx.Sql, ctx.Parameters, rowMapper, ct), ct)
                 .ConfigureAwait(false);
-            PutCache(statement, parameter, result);
+            PutCache(cacheRead, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -230,7 +239,6 @@ public sealed class SqlSession : ISqlSession {
 
             var result = ExecuteTimed(ctx,
                 () => _executor.SelectOne(statement, ctx.Sql, ctx.Parameters, mapper));
-            PutCache(statement, parameter, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -250,7 +258,6 @@ public sealed class SqlSession : ISqlSession {
             var result = await ExecuteTimedAsync(ctx,
                 () => _executor.SelectOneAsync(statement, ctx.Sql, ctx.Parameters, mapper, ct), ct)
                 .ConfigureAwait(false);
-            PutCache(statement, parameter, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -268,7 +275,6 @@ public sealed class SqlSession : ISqlSession {
 
             var result = ExecuteTimed(ctx,
                 () => _executor.SelectList(statement, ctx.Sql, ctx.Parameters, mapper));
-            PutCache(statement, parameter, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -288,7 +294,6 @@ public sealed class SqlSession : ISqlSession {
             var result = await ExecuteTimedAsync(ctx,
                 () => _executor.SelectListAsync(statement, ctx.Sql, ctx.Parameters, mapper, ct), ct)
                 .ConfigureAwait(false);
-            PutCache(statement, parameter, result);
             return result;
         } finally {
             ReleaseBusy();
@@ -311,33 +316,55 @@ public sealed class SqlSession : ISqlSession {
     /// <inheritdoc />
     public void Commit() {
         EnsureNotDisposed();
-        if (_batchExecutor is { Count: > 0 }) {
-            _batchExecutor.Flush();
+        EnsureNotBusy();
+        try {
+            if (_batchExecutor is { Count: > 0 }) _batchExecutor.Flush();
+            _executor.Commit();
+            InvalidatePendingCache();
+        } finally {
+            ReleaseBusy();
         }
-        _executor.Commit();
-        _committed = true;
     }
 
     /// <inheritdoc />
     public async Task CommitAsync(CancellationToken ct = default) {
         EnsureNotDisposed();
-        if (_batchExecutor is { Count: > 0 }) {
-            await _batchExecutor.FlushAsync(ct).ConfigureAwait(false);
+        EnsureNotBusy();
+        try {
+            if (_batchExecutor is { Count: > 0 }) {
+                await _batchExecutor.FlushAsync(ct).ConfigureAwait(false);
+            }
+            await _executor.CommitAsync(ct).ConfigureAwait(false);
+            InvalidatePendingCache();
+        } finally {
+            ReleaseBusy();
         }
-        await _executor.CommitAsync(ct).ConfigureAwait(false);
-        _committed = true;
     }
 
     /// <inheritdoc />
     public void Rollback() {
         EnsureNotDisposed();
-        _executor.Rollback();
+        EnsureNotBusy(allowFailedBatch: true);
+        try {
+            if (_batchExecutor is not null) _batchExecutor.Rollback();
+            else _executor.Rollback();
+            _dirtyCacheNamespaces?.Clear();
+        } finally {
+            ReleaseBusy();
+        }
     }
 
     /// <inheritdoc />
     public async Task RollbackAsync(CancellationToken ct = default) {
         EnsureNotDisposed();
-        await _executor.RollbackAsync(ct).ConfigureAwait(false);
+        EnsureNotBusy(allowFailedBatch: true);
+        try {
+            if (_batchExecutor is not null) await _batchExecutor.RollbackAsync(ct).ConfigureAwait(false);
+            else await _executor.RollbackAsync(ct).ConfigureAwait(false);
+            _dirtyCacheNamespaces?.Clear();
+        } finally {
+            ReleaseBusy();
+        }
     }
 
     /// <inheritdoc />
@@ -360,7 +387,8 @@ public sealed class SqlSession : ISqlSession {
             await action().ConfigureAwait(false);
             await CommitAsync(ct).ConfigureAwait(false);
         } catch {
-            await RollbackAsync(ct).ConfigureAwait(false);
+            try { await RollbackAsync().ConfigureAwait(false); }
+            catch (Exception rollbackError) { _logger?.LogWarning(rollbackError, "SqlSession rollback failed."); }
             throw;
         }
     }
@@ -370,12 +398,13 @@ public sealed class SqlSession : ISqlSession {
         if (_disposed) return;
         _disposed = true;
 
-        if (!_committed && !_autoCommit) {
+        if (HasPendingWork) {
             _logger?.LogWarning(
                 "SqlSession이 Commit() 없이 Dispose되었습니다. 변경 사항이 Rollback됩니다.");
             try { _executor.Rollback(); } catch { /* Dispose 중 예외 무시 */ }
         }
 
+        _batchExecutor?.DiscardPending();
         _executor.Dispose();
     }
 
@@ -384,12 +413,13 @@ public sealed class SqlSession : ISqlSession {
         if (_disposed) return;
         _disposed = true;
 
-        if (!_committed && !_autoCommit) {
+        if (HasPendingWork) {
             _logger?.LogWarning(
                 "SqlSession이 Commit() 없이 Dispose되었습니다. 변경 사항이 Rollback됩니다.");
             try { await _executor.RollbackAsync().ConfigureAwait(false); } catch { /* Dispose 중 예외 무시 */ }
         }
 
+        _batchExecutor?.DiscardPending();
         await _executor.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -501,7 +531,7 @@ public sealed class SqlSession : ISqlSession {
         try {
             var ctx = CreateInterceptorContextRaw(statementId, sql, parameters, StatementType.Insert);
             return ExecuteTimed(ctx,
-                () => _executor.Execute(MakeSqlStmt(statementId), ctx.Sql, ctx.Parameters),
+                () => ExecuteAndTrackCache(MakeSqlStmt(statementId), ctx, GetRegisteredNamespace(statementId)),
                 (c, r) => c.AffectedRows = r);
         } finally {
             ReleaseBusy();
@@ -519,7 +549,7 @@ public sealed class SqlSession : ISqlSession {
         try {
             var ctx = CreateInterceptorContextRaw(statementId, sql, parameters, StatementType.Insert);
             return await ExecuteTimedAsync(ctx,
-                () => _executor.ExecuteAsync(MakeSqlStmt(statementId), ctx.Sql, ctx.Parameters, ct), ct,
+                () => ExecuteAndTrackCacheAsync(MakeSqlStmt(statementId), ctx, GetRegisteredNamespace(statementId), ct), ct,
                 (c, r) => c.AffectedRows = r)
                 .ConfigureAwait(false);
         } finally {
@@ -529,7 +559,7 @@ public sealed class SqlSession : ISqlSession {
 
     /**
      * SQL-direct 오버로드용 InterceptorContext를 생성한다.
-     * statement 레지스트리 조회 없이 statementId만 컨텍스트에 기록한다.
+     * 직접 SQL의 식별자와 파라미터를 인터셉터에 전달한다.
      */
     private InterceptorContext CreateInterceptorContextRaw(
         string statementId,
@@ -575,8 +605,8 @@ public sealed class SqlSession : ISqlSession {
             if (_batchExecutor is not null) {
                 RunBefore(ctx);
                 _batchExecutor.Add(statement, ctx.Sql, ctx.Parameters);
+                TrackCacheWrite(statement.Namespace);
                 RunAfter(ctx);
-                FlushNamespaceCache(statement);
                 return 0;
             }
 
@@ -585,9 +615,8 @@ public sealed class SqlSession : ISqlSession {
             }
 
             var affected = ExecuteTimed(ctx,
-                () => _executor.Execute(statement, ctx.Sql, ctx.Parameters),
+                () => ExecuteAndTrackCache(statement, ctx, statement.Namespace),
                 (c, r) => c.AffectedRows = r);
-            FlushNamespaceCache(statement);
 
             if (selectKey?.Order == SelectKeyOrder.After) {
                 ApplySelectKey(selectKey, parameter);
@@ -611,8 +640,8 @@ public sealed class SqlSession : ISqlSession {
             if (_batchExecutor is not null) {
                 await RunBeforeAsync(ctx, ct).ConfigureAwait(false);
                 _batchExecutor.Add(statement, ctx.Sql, ctx.Parameters);
+                TrackCacheWrite(statement.Namespace);
                 await RunAfterAsync(ctx, ct).ConfigureAwait(false);
-                FlushNamespaceCache(statement);
                 return 0;
             }
 
@@ -621,10 +650,9 @@ public sealed class SqlSession : ISqlSession {
             }
 
             var affected = await ExecuteTimedAsync(ctx,
-                () => _executor.ExecuteAsync(statement, ctx.Sql, ctx.Parameters, ct), ct,
+                () => ExecuteAndTrackCacheAsync(statement, ctx, statement.Namespace, ct), ct,
                 (c, r) => c.AffectedRows = r)
                 .ConfigureAwait(false);
-            FlushNamespaceCache(statement);
 
             if (selectKey?.Order == SelectKeyOrder.After) {
                 await ApplySelectKeyAsync(selectKey, parameter, ct).ConfigureAwait(false);
@@ -684,39 +712,58 @@ public sealed class SqlSession : ISqlSession {
     }
 #pragma warning restore IL2026
 
-    /**
-     * 2차 캐시에서 결과를 조회한다.
-     * UseCache가 true이고 CacheProvider가 설정되어 있으며 캐시 히트 시 true를 반환한다.
-     */
-    private bool TryGetCached<T>(MappedStatement statement, object? parameter, out T? result) {
+    private bool TryGetCached<T>(MappedStatement statement, object? parameter, out T? result,
+        out SessionCache.Read? read) {
         result = default;
-        var cache = _configuration.CacheProvider;
-        if (cache is null || !statement.UseCache) return false;
+        read = null;
+        if (!_autoCommit || !statement.UseCache || _configuration.CacheProvider is not { } cache) return false;
 
-        var key    = CacheKey.Generate(statement.FullId, parameter);
-        var cached = cache.Get(statement.Namespace, key);
+        var key = CacheKey.Generate(statement.FullId, parameter);
+        read = SessionCache.For(cache).Get(cache, statement.Namespace, key, out var cached);
         if (cached is null) return false;
 
         result = (T?)cached;
         return true;
     }
 
-    /**
-     * 실행 결과를 2차 캐시에 저장한다.
-     */
-    private void PutCache(MappedStatement statement, object? parameter, object? value) {
-        var cache = _configuration.CacheProvider;
-        if (cache is null || !statement.UseCache || value is null) return;
-
-        var key = CacheKey.Generate(statement.FullId, parameter);
-        cache.Put(statement.Namespace, key, value);
+    private static void PutCache(SessionCache.Read? read, object? value) {
+        if (value is not null) read?.Put(value);
     }
 
-    /**
-     * Write 연산 후 해당 namespace의 캐시를 무효화한다.
-     */
-    private void FlushNamespaceCache(MappedStatement statement) {
-        _configuration.CacheProvider?.Flush(statement.Namespace);
+    private string? GetRegisteredNamespace(string statementId) =>
+        _configuration.CacheProvider is not null && _configuration.Statements.TryGetValue(statementId, out var statement)
+            ? statement.Namespace : null;
+
+    private int ExecuteAndTrackCache(MappedStatement statement, InterceptorContext context, string? namespaceName) {
+        var affected = _executor.Execute(statement, context.Sql, context.Parameters);
+        TrackCacheWrite(namespaceName);
+        return affected;
+    }
+
+    private async Task<int> ExecuteAndTrackCacheAsync(MappedStatement statement, InterceptorContext context,
+        string? namespaceName, CancellationToken ct) {
+        var affected = await _executor.ExecuteAsync(statement, context.Sql, context.Parameters, ct).ConfigureAwait(false);
+        TrackCacheWrite(namespaceName);
+        return affected;
+    }
+
+    private void TrackCacheWrite(string? namespaceName) {
+        if (namespaceName is null || _configuration.CacheProvider is null) return;
+        if (_autoCommit) InvalidateCache(namespaceName);
+        else if (_ownsTransaction) (_dirtyCacheNamespaces ??= new(StringComparer.Ordinal)).Add(namespaceName);
+    }
+
+    private void InvalidatePendingCache() {
+        if (_dirtyCacheNamespaces is not { Count: > 0 } namespaces) return;
+        foreach (var namespaceName in namespaces) InvalidateCache(namespaceName);
+        namespaces.Clear();
+    }
+
+    private void InvalidateCache(string namespaceName) {
+        try { _configuration.InvalidateCache(namespaceName); }
+        catch (Exception error) {
+            _logger?.LogWarning(error, "Second-level cache invalidation failed for {Namespace}.", namespaceName);
+        }
     }
 
     private MappedStatement ResolveStatement(string statementId) {
@@ -734,12 +781,15 @@ public sealed class SqlSession : ISqlSession {
      * 그렇지 않으면 SqlSource + ParameterBinder 경로를 사용한다.
      * 반환된 List는 풀에서 대여된 것이므로 사용 후 ReturnParameters로 반납한다.
      */
-    private static (string Sql, List<DbParameter> Parameters) BuildSql(
+    private (string Sql, List<DbParameter> Parameters) BuildSql(
         MappedStatement statement, object? parameter) {
+        if (statement.ProviderDynamicSqlBuilder is { } builder) {
+            return builder(parameter, _parameterPrefix);
+        }
         if (statement.DynamicSqlBuilder is not null) {
             return statement.DynamicSqlBuilder(parameter);
         }
-        return ParameterBinder.Bind(statement.SqlSource, parameter);
+        return ParameterBinder.Bind(statement.SqlSource, parameter, _parameterPrefix);
     }
 
     private static void ReturnParameters(List<DbParameter> parameters) {
@@ -754,11 +804,21 @@ public sealed class SqlSession : ISqlSession {
 #endif
     }
 
-    private void EnsureNotBusy() {
+    private bool HasPendingWork =>
+        _batchExecutor is { Count: > 0 } || _executor is SimpleExecutor { HasOwnedTransaction: true };
+
+    private void EnsureNotBusy(bool allowFailedBatch = false) {
         if (Interlocked.CompareExchange(ref _isBusy, 1, 0) != 0) {
             throw new InvalidOperationException(
                 "ISqlSession은 동시 접근을 지원하지 않습니다. " +
                 "병렬 처리가 필요한 경우 ISqlSessionFactory.OpenSession()으로 별도 세션을 생성하세요.");
+        }
+        if (!allowFailedBatch) {
+            try { _batchExecutor?.EnsureUsable(); }
+            catch {
+                ReleaseBusy();
+                throw;
+            }
         }
     }
 

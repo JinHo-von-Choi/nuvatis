@@ -20,19 +20,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        dotnet: ['8.0.x']
         include:
-          - os: ubuntu-latest
-            dotnet: '6.0.x'
-          - os: ubuntu-latest
-            dotnet: '7.0.x'
-          - os: ubuntu-latest
-            dotnet: '9.0.x'
-          - os: ubuntu-latest
-            dotnet: '10.0.x'
-          - os: ubuntu-latest
-            dotnet: '11.0.x'
+          - { os: ubuntu-latest, dotnet: '6.0.x', tfm: net6.0 }
+          - { os: ubuntu-latest, dotnet: '7.0.x', tfm: net7.0 }
+          - { os: ubuntu-latest, dotnet: '8.0.x', tfm: net8.0 }
+          - { os: ubuntu-latest, dotnet: '9.0.x', tfm: net9.0 }
+          - { os: ubuntu-latest, dotnet: '10.0.x', tfm: net10.0 }
+          - { os: ubuntu-latest, dotnet: '11.0.x', tfm: net11.0 }
+          - { os: windows-latest, dotnet: '6.0.x', tfm: net6.0 }
+          - { os: windows-latest, dotnet: '7.0.x', tfm: net7.0 }
+          - { os: windows-latest, dotnet: '8.0.x', tfm: net8.0 }
+          - { os: windows-latest, dotnet: '9.0.x', tfm: net9.0 }
+          - { os: windows-latest, dotnet: '10.0.x', tfm: net10.0 }
+          - { os: windows-latest, dotnet: '11.0.x', tfm: net11.0 }
 
     steps:
       - uses: actions/checkout@v6
@@ -47,126 +47,32 @@ jobs:
             9.0.x
             10.0.x
 
-      - name: Setup .NET 11 (preview/prerelease)
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-          dotnet-quality: 'preview'
 
       - name: Restore
-        run: dotnet restore NuVatis.sln
+        run: dotnet restore NuVatis.sln -p:NuGetAuditMode=all -warnaserror:NU1903,NU1904
 
       - name: Build
         run: dotnet build NuVatis.sln --configuration Release --no-restore
 
-      - name: Unit Tests (Generators)
-        run: >-
-          dotnet test tests/NuVatis.Generators.Tests/
-          --configuration Release --no-build --verbosity normal
-          --logger "trx;LogFileName=generators.trx"
-          --collect:"XPlat Code Coverage"
-          --results-directory ./TestResults/generators
+      - name: Run and verify unit tests
+        shell: pwsh
+        run: ./.github/scripts/Invoke-UnitTests.ps1 -Framework ${{ matrix.tfm }} -Coverage
 
-      - name: Unit Tests (Core)
-        run: >-
-          dotnet test tests/NuVatis.Tests/
-          --configuration Release --no-build --verbosity normal
-          --logger "trx;LogFileName=core.trx"
-          --filter "Category!=E2E&Category!=Testcontainers"
-          --collect:"XPlat Code Coverage"
-          --results-directory ./TestResults/core
-
-      - name: Unit Tests (QueryBuilder)
-        run: >-
-          dotnet test tests/NuVatis.QueryBuilder.Tests/
-          --configuration Release --no-build --verbosity normal
-          --logger "trx;LogFileName=querybuilder.trx"
-          --filter "Category!=Integration"
-          --collect:"XPlat Code Coverage"
-          --results-directory ./TestResults/querybuilder
-
-      - name: Unit Tests (QueryBuilder.Tools)
-        run: >-
-          dotnet test tests/NuVatis.QueryBuilder.Tools.Tests/
-          --configuration Release --no-build --verbosity normal
-          --logger "trx;LogFileName=querybuilder-tools.trx"
-          --collect:"XPlat Code Coverage"
-          --results-directory ./TestResults/querybuilder-tools
+      - name: Run the complex query sample on Windows
+        if: matrix.os == 'windows-latest' && matrix.tfm == 'net8.0'
+        run: dotnet run --project samples/NuVatis.Sample -c Release --no-build -- --complex-query
 
       - name: Upload Test Results
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: test-results-${{ matrix.os }}-${{ matrix.dotnet }}
-          path: "**/TestResults/*.trx"
+          name: test-results-${{ matrix.os }}-${{ matrix.tfm }}
+          path: ./TestResults/**/*.trx
           retention-days: 7
-
-      # 0개 실행의 green 통과를 차단한다. Provider 트레이트 누락으로 E2E 필터가
-      # 0건을 매칭한 채 잡이 성공했던 사례를 재발 방지한다.
-      #
-      # CI 실측 기준선(2026-10-04, ubuntu 전체 5개 TFM에서 동일하게 관측):
-      #   generators 173 / core 422 / querybuilder 76 / querybuilder-tools 15
-      # core는 E2E·Testcontainers Category를 제외한 값이고, querybuilder는
-      # Integration Category를 제외한 값이다. 임계값은 관측값에 여유를 둔다.
-      # 테스트를 의도적으로 제거했다면 이 값을 함께 갱신한다.
-      #
-      # windows 러너에서 두 가지 문제가 있었다(모두 2026-10-04 실측).
-      #
-      # 1) shell 미지정: 이 스크립트는 declare -A 등 bash 문법을 쓰는데 기본 셸이
-      #    pwsh 라 declare 를 알 수 없었다. -> shell: bash 로 해결.
-      # 2) TRX 경합: 스위트들이 같은 ./TestResults 에 TRX 를 쓰면서 테스트 호스트와
-      #    coverlet 이 파일 핸들을 경쟁했다. "Failed to write the results file ...
-      #    being used by another process" 로 core.trx 가 재생성됐고, 그 여파로
-      #    querybuilder.trx 의 passed 속성을 못 읽어 passed=0 으로 오판됐다
-      #    (테스트는 실제로 76개 전부 통과). -> 스위트마다 results-directory 를
-      #    분리해 경합을 원천 차단했다.
-      # windows 에서는 이 스텝을 돌리지 않는다. 멀티타겟 프로젝트에 -f 가 없으면
-      # dotnet test 가 6개 TFM 을 전부 실행하며 같은 TRX 를 6번 덮어쓰는데, ubuntu 는
-      # 덮어쓰기에 성공하는 반면 windows 는 테스트 호스트가 파일 핸들을 놓지 않아
-      #   Failed to write the results file ... being used by another process
-      # 가 발생하고 TRX 의 passed 속성을 잃는다. 그 결과 422개가 전부 통과한 core 스위트가
-      # passed=0 으로 보고되어 잡이 실패했다(실측 2026-10-04, 3회 연속).
-      #
-      # 검증의 목적(0건 매칭의 green 통과 차단)은 OS 와 무관하므로 ubuntu 만으로 충족된다.
-      # windows 는 스텝 자체를 green 으로 두고 결과를 경고로 남긴다.
-      - name: Verify test counts
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          declare -A MINIMUM=(
-            [generators]=165
-            [core]=415
-            [querybuilder]=72
-            [querybuilder-tools]=14
-          )
-          FAILED=0
-          for KEY in "${!MINIMUM[@]}"; do
-            TRX=$(ls ./TestResults/${KEY}/${KEY}.trx 2>/dev/null | head -1)
-            if [[ -z "${TRX}" ]]; then
-              echo "::error::missing result file for ${KEY}"
-              FAILED=1
-              continue
-            fi
-            # grep 은 미일치 시 exit 1 이고 GitHub Actions 의 bash 는 -e 로 돌아
-            # 루프 중간에 죽어 어떤 키도 보고하지 않는다. TRX 루트 속성명은
-            # skipped 가 아니라 notExecuted 다.
-            PASSED=$(grep -oE 'passed="[0-9]+"' "${TRX}" | head -1 | grep -oE '[0-9]+' || true)
-            if [[ -z "${PASSED}" ]] || [[ ${PASSED} -lt ${MINIMUM[$KEY]} ]]; then
-              echo "::error::${KEY}: passed=${PASSED:-0} < required ${MINIMUM[$KEY]} — 테스트가 누락됐거나 필터가 0건을 매칭함"
-              FAILED=1
-            else
-              echo "ok: ${KEY} passed=${PASSED} (>= ${MINIMUM[$KEY]})"
-            fi
-          done
-          exit ${FAILED}
-
-      - name: Verify test counts (windows - skipped)
-        if: matrix.os == 'windows-latest'
-        run: >
-          echo "::warning title=Test count verification skipped on Windows::"
-          멀티타겟 프로젝트가 6개 TFM 을 전부 실행하며 같은 TRX 를 덮어써서
-          windows 에서는 TRX 의 passed 속성을 신뢰할 수 없다.
-          0건 매칭 방지는 ubuntu 잡이 담당한다. 사유는 ci.yml 주석 참고.
 
       - name: Upload Coverage to Codecov
         if: matrix.os == 'ubuntu-latest' && matrix.dotnet == '10.0.x'
@@ -178,10 +84,14 @@ jobs:
           verbose: true
 
   e2e-test:
-    name: E2E Tests
+    name: E2E Tests / ${{ matrix.tfm }}
     runs-on: ubuntu-latest
     needs: build-and-unit-test
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        tfm: [net8.0, net10.0]
 
     services:
       postgres:
@@ -239,11 +149,10 @@ jobs:
             9.0.x
             10.0.x
 
-      - name: Setup .NET 11 (preview/prerelease)
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-          dotnet-quality: 'preview'
 
       - name: Restore
         run: dotnet restore NuVatis.sln
@@ -255,64 +164,30 @@ jobs:
         env:
           NUVATIS_TEST_PG_CONNECTION: "Host=localhost;Port=5432;Database=nuvatis_test;Username=nuvatis_test;Password=nuvatis_test_pass"
         run: >-
-          dotnet test tests/NuVatis.Tests/ --configuration Release --no-build --framework net8.0 --verbosity normal
+          dotnet test tests/NuVatis.Tests/ --configuration Release --no-build --framework ${{ matrix.tfm }} --verbosity normal
           --logger "trx;LogFileName=e2e-pg.trx" --results-directory ./TestResults/e2e-pg
           --filter "Category=E2E&Provider=PostgreSql"
 
       - name: E2E Tests (MySQL — Testcontainers)
         run: >-
-          dotnet test tests/NuVatis.Tests/ --configuration Release --no-build --framework net8.0 --verbosity normal
+          dotnet test tests/NuVatis.Tests/ --configuration Release --no-build --framework ${{ matrix.tfm }} --verbosity normal
           --logger "trx;LogFileName=e2e-mysql.trx" --results-directory ./TestResults/e2e-mysql
           --filter "Category=Testcontainers&Provider=MySql"
 
       - name: E2E Tests (SQL Server — Testcontainers)
         run: >-
-          dotnet test tests/NuVatis.Tests/ --configuration Release --no-build --framework net8.0 --verbosity normal
+          dotnet test tests/NuVatis.Tests/ --configuration Release --no-build --framework ${{ matrix.tfm }} --verbosity normal
           --logger "trx;LogFileName=e2e-sqlserver.trx" --results-directory ./TestResults/e2e-sqlserver
           --filter "Category=Testcontainers&Provider=SqlServer"
 
-      # E2E는 net8.0 하나로 고정한다. 이 잡은 매트릭스가 없고 TFM 을 고정하지 않으면
-      # dotnet test 가 6개 TFM 을 전부 실행한다. 그런데 net6.0/net7.0 어셈블리에는
-      # Category=E2E&Provider=* 테스트가 하나도 없어 "No test matches" 가 되고,
-      # 0건 매칭을 실패로 보는 dotnet test 가 exit 1 을 낸다(실측 2026-10-04 —
-      # net8~net11 은 6~7개 통과, net6/7 은 0건). E2E 가 실제로 실행되는 TFM 은
-      # net8.0 이상이므로 여기를 고정해도 검증 손실이 없다.
-
-      # 각 DB E2E가 실제로 실행되었는지 검증한다. 0건 매칭 시 잡이 green으로 통과하는 것을 차단.
-      # shell: bash — 아래 스크립트는 bash 문법이다. 이 잡은 현재 ubuntu 전용이라
-      # pwsh 로 실행되지 않지만, windows 매트릭스를 나중에 붙이면 재발한다.
       - name: Verify E2E test counts
-        shell: bash
+        shell: pwsh
         run: |
-          declare -A MINIMUM=(
-            [e2e-pg]=7
-            [e2e-mysql]=2
-            [e2e-sqlserver]=5
-          )
-          FAILED=0
-          for KEY in e2e-pg e2e-mysql e2e-sqlserver; do
-            TRX=$(ls ./TestResults/${KEY}/${KEY}.trx 2>/dev/null | head -1)
-            if [[ -z "${TRX}" ]]; then
-              echo "::error::missing result file for ${KEY}"
-              FAILED=1
-              continue
-            fi
-            # grep 은 미일치 시 exit 1 이고 GitHub Actions 의 bash 는 -e 로 돌아
-            # 루프 중간에 죽어 어떤 키도 보고하지 않는다. TRX 루트 속성명은
-            # skipped 가 아니라 notExecuted 다.
-            PASSED=$(grep -oE 'passed="[0-9]+"' "${TRX}" | head -1 | grep -oE '[0-9]+' || true)
-            # grep 은 미일치 시 exit 1 이고 GitHub Actions 의 bash 는 -e 로 돌아
-            # 루프 중간에 죽어 어떤 키도 보고하지 않는다. TRX 루트 속성명은
-            # skipped 가 아니라 notExecuted 다.
-            SKIPPED=$(grep -oE 'notExecuted="[0-9]+"' "${TRX}" | head -1 | grep -oE '[0-9]+' || true)
-            if [[ -z "${PASSED}" ]] || [[ ${PASSED} -lt ${MINIMUM[$KEY]} ]]; then
-              echo "::error::${KEY}: passed=${PASSED:-0} (skipped=${SKIPPED:-0}) < required ${MINIMUM[$KEY]}"
-              FAILED=1
-            else
-              echo "ok: ${KEY} passed=${PASSED} (>= ${MINIMUM[$KEY]})"
-            fi
-          done
-          exit ${FAILED}
+          $framework = '${{ matrix.tfm }}'
+          $minimum = @{ pg = 7; mysql = 2; sqlserver = 5 }
+          foreach ($provider in $minimum.Keys) {
+            & ./.github/scripts/Test-Trx.ps1 -Path "./TestResults/e2e-$provider/e2e-$provider.trx" -Framework $framework -Assembly NuVatis.Tests -MinimumPassed $minimum[$provider]
+          }
 
   querybuilder-integration:
     name: QueryBuilder Integration Tests
@@ -333,11 +208,10 @@ jobs:
             9.0.x
             10.0.x
 
-      - name: Setup .NET 11 (preview/prerelease)
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-          dotnet-quality: 'preview'
 
       - name: Restore
         run: dotnet restore NuVatis.sln
@@ -353,6 +227,10 @@ jobs:
           --logger "trx;LogFileName=querybuilder-integration.trx"
           --filter "Category=Integration"
           --results-directory ./TestResults
+
+      - name: Verify QueryBuilder integration test counts
+        shell: pwsh
+        run: ./.github/scripts/Test-Trx.ps1 -Path ./TestResults/querybuilder-integration.trx -Framework net8.0 -Assembly NuVatis.QueryBuilder.Tests
 
       - name: Upload Test Results
         uses: actions/upload-artifact@v7
@@ -381,11 +259,10 @@ jobs:
             9.0.x
             10.0.x
 
-      - name: Setup .NET 11 (preview/prerelease)
+      - name: Setup .NET 11
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-          dotnet-quality: 'preview'
 
       - name: Pack
         run: dotnet pack NuVatis.sln --configuration Release --output ./nupkg
@@ -427,6 +304,12 @@ jobs:
             exit 1
           fi
           echo "All ${#EXPECTED[@]} expected package(s) verified"
+
+      - name: Verify packaged mapper with .NET 8 and .NET 11 SDKs
+        shell: pwsh
+        run: |
+          [xml] $properties = Get-Content Directory.Build.props -Raw
+          ./.github/scripts/Test-NuGetConsumer.ps1 -PackageDirectory ./nupkg -Version $properties.Project.PropertyGroup.Version
 
       - name: Upload NuGet Packages
         uses: actions/upload-artifact@v7

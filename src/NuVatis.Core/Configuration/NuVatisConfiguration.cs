@@ -33,9 +33,16 @@ public sealed class NuVatisConfiguration {
      */
     public ICacheProvider? CacheProvider                  { get; set; }
 
-    /**
-     * Namespace별 캐시 설정. XML의 &lt;cache&gt; 엘리먼트에서 파싱된다.
-     * 키: namespace, 값: CacheConfig.
-     */
+    /// <summary>애플리케이션에서 구성하는 네임스페이스별 캐시 설정.</summary>
     public Dictionary<string, CacheConfig> CacheConfigs   { get; init; } = new();
+
+    /// <summary>
+    /// 외부 쓰기를 커밋한 뒤 해당 네임스페이스의 2차 캐시를 무효화한다.
+    /// 무효화 전에 시작된 조회는 이전 결과를 캐시에 저장할 수 없다.
+    /// </summary>
+    /// <param name="namespaceName">변경된 구문이 속한 캐시 네임스페이스.</param>
+    public void InvalidateCache(string namespaceName) {
+        ArgumentNullException.ThrowIfNull(namespaceName);
+        if (CacheProvider is { } cache) SessionCache.For(cache).Invalidate(cache, namespaceName);
+    }
 }

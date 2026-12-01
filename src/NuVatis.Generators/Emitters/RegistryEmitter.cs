@@ -38,6 +38,7 @@ public static class RegistryEmitter {
 
         var sb = new StringBuilder(4096);
 
+        sb.AppendLine("#nullable enable annotations");
         sb.AppendLine("using System;");
         sb.AppendLine("using System.Collections.Generic;");
         sb.AppendLine("using NuVatis.Session;");
@@ -165,11 +166,19 @@ public static class RegistryEmitter {
         sb.AppendLine("            Dictionary<string, MappedStatement> statements)");
         sb.AppendLine("        {");
 
+        var builderIndex = 0;
         foreach (var mapper in xmlMappers) {
             foreach (var stmt in mapper.Statements) {
                 var fullId    = $"{mapper.Namespace}.{stmt.Id}";
                 var stmtType  = CapitalizeFirst(stmt.StatementType);
-                var isDynamic = DynamicSqlEmitter.HasDynamicNodes(stmt.RootNode);
+                string? builder = null;
+                if (DynamicSqlEmitter.HasDynamicNodes(stmt.RootNode)) {
+                    builder = $"__buildSql{builderIndex++}_";
+                    var typedAccess = TypedPropertyAccessResolver.Resolve(
+                        compilation, FindDataParamType(interfaces, mapper.Namespace, stmt.Id), stmt.RootNode);
+                    var lambda = ParameterEmitter.EmitDynamicBuilderLambda(stmt.RootNode, "@", typedAccess, useProviderPrefix: true);
+                    sb.AppendLine($"            var {builder} = {lambda};");
+                }
 
                 sb.AppendLine($"            statements[\"{EscapeString(fullId)}\"] = new MappedStatement");
                 sb.AppendLine("            {");
@@ -198,14 +207,10 @@ public static class RegistryEmitter {
                     sb.AppendLine("                },");
                 }
 
-                if (isDynamic) {
+                if (builder is not null) {
                     sb.AppendLine("                SqlSource = \"\",");
-                    sb.Append("                DynamicSqlBuilder = ");
-                    var typedAccess = TypedPropertyAccessResolver.Resolve(
-                        compilation, FindDataParamType(interfaces, mapper.Namespace, stmt.Id), stmt.RootNode);
-                    var lambda = ParameterEmitter.EmitDynamicBuilderLambda(stmt.RootNode, "@", typedAccess);
-                    sb.Append(lambda);
-                    sb.AppendLine(",");
+                    sb.AppendLine($"                DynamicSqlBuilder = parameter => {builder}(parameter, \"@\"),");
+                    sb.AppendLine($"                ProviderDynamicSqlBuilder = {builder},");
                 } else {
                     var sqlSource = FlattenToSqlSource(stmt.RootNode).Replace("\"", "\"\"");
                     sb.AppendLine($"                SqlSource = @\"{sqlSource}\",");

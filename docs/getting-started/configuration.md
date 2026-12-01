@@ -61,19 +61,32 @@ Statement 단위로 타임아웃을 설정할 수 있다. 우선순위: Statemen
 
 ## Second-Level Cache
 
-```xml
-<cache eviction="LRU" flushInterval="600000" size="512" />
+자동 커밋 세션에서 등록된 조회에 공유 캐시를 적용한다.
 
-<select id="GetStats" useCache="true">
-  SELECT ... FROM stats WHERE month = #{Month}
-</select>
+```csharp
+using var cache = new MemoryCacheProvider();
+cache.RegisterNamespace("Reports", new CacheConfig { Size = 512, FlushIntervalMs = 600_000 });
+
+var configuration = new NuVatisConfiguration {
+    DataSource = dataSource,
+    CacheProvider = cache,
+    Statements = {
+        ["Reports.Count"] = new MappedStatement {
+            Id = "Count",
+            Namespace = "Reports",
+            Type = StatementType.Select,
+            SqlSource = "SELECT COUNT(*) FROM reports",
+            UseCache = true
+        }
+    }
+};
+
+var factory = new SqlSessionFactory(configuration, provider);
+using var session = factory.OpenReadOnlySession();
+var count = session.SelectOne<long>("Reports.Count");
 ```
 
-- `eviction`: LRU (Least Recently Used)
-- `flushInterval`: 자동 갱신 주기 (밀리초)
-- `size`: 최대 캐시 항목 수
-
-Insert/Update/Delete 실행 시 해당 namespace의 캐시가 자동 무효화된다.
+커밋된 쓰기는 해당 네임스페이스를 무효화한다. 외부 트랜잭션과 등록되지 않은 직접 SQL로 쓰기를 수행했다면 호출자가 커밋 후 `factory.Configuration.InvalidateCache(namespaceName)`을 호출한다. 이 메서드는 캐시를 비우고 커밋 전 조회 결과가 다시 저장되는 것을 막는다.
 
 ## Interceptors
 

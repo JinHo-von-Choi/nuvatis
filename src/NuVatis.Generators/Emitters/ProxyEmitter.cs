@@ -32,6 +32,7 @@ public static class ProxyEmitter {
         var sqlNamespace = mapper?.Namespace ?? interfaceInfo.FullyQualifiedName;
         var implName     = GetImplementationName(interfaceInfo.Name);
 
+        sb.AppendLine("#nullable enable annotations");
         sb.AppendLine("using System;");
         sb.AppendLine("using System.Collections.Generic;");
         sb.AppendLine("using System.Data.Common;");
@@ -64,7 +65,7 @@ public static class ProxyEmitter {
                 var typedAccess   = TypedPropertyAccessResolver.Resolve(
                     compilation, FindDataParam(interfaceInfo, stmt)?.Type, stmt.RootNode);
                 var buildSqlCode = ParameterEmitter.EmitBuildSqlStaticMethod(
-                    stmt, "@", paramTypeMap, typedAccess);
+                    stmt, "@", paramTypeMap, typedAccess, useProviderPrefix: true);
                 sb.AppendLine();
                 sb.Append(buildSqlCode);
             }
@@ -249,7 +250,7 @@ public static class ProxyEmitter {
         string ctExpr,
         string? resultMapMethodRef = null) {
 
-        var buildSqlCall = $"BuildSql_{SanitizeName(method.Name)}({paramExpr})";
+        var buildSqlCall = $"BuildSql_{SanitizeName(method.Name)}({paramExpr}, _session.ParameterPrefix)";
 
         if (method.ReturnsList) {
             var elementType = method.ElementType ?? "object";
@@ -286,7 +287,7 @@ public static class ProxyEmitter {
         string paramExpr,
         string ctExpr) {
 
-        var buildSqlCall = $"BuildSql_{SanitizeName(method.Name)}({paramExpr})";
+        var buildSqlCall = $"BuildSql_{SanitizeName(method.Name)}({paramExpr}, _session.ParameterPrefix)";
         sb.AppendLine($"            var (__sql_, __pars_) = {buildSqlCall};");
         if (method.IsAsync) {
             sb.AppendLine($"            return await _session.ExecuteSqlAsync(\"{sqlId}\", __sql_, __pars_, {ctExpr}).ConfigureAwait(false);");

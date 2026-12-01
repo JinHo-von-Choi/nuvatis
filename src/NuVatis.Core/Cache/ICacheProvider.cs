@@ -33,7 +33,7 @@ public interface ICacheProvider {
 
     /**
      * 특정 네임스페이스의 캐시를 전부 무효화한다.
-     * Insert/Update/Delete 실행 시 호출된다.
+     * NuVatis가 쓰기 트랜잭션을 커밋한 후 호출된다.
      *
      * @param namespace_ 무효화할 네임스페이스
      */

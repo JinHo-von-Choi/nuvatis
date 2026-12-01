@@ -2,6 +2,7 @@ using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using NuVatis.Cache;
 using NuVatis.Configuration;
+using NuVatis.Interceptor;
 using NuVatis.Executor;
 using NuVatis.Provider;
 using NuVatis.Session;
@@ -229,6 +230,106 @@ public class SecondLevelCacheTests : IDisposable {
     }
 
     /** --- 파라미터별 캐시 키 분리 --- */
+
+    [Fact]
+    public async Task TransactionRead_BypassesSharedCacheBeforeAndAfterRollback() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        await using var read = factory.OpenReadOnlySession();
+        Assert.Equal(3L, await read.SelectOneAsync<long>(SelectCached.FullId));
+
+        await using var transaction = factory.OpenSession();
+        await transaction.InsertAsync(InsertItem.FullId);
+        Assert.Equal(4L, await transaction.SelectOneAsync<long>(SelectCached.FullId));
+        await transaction.RollbackAsync();
+
+        Assert.Equal(3L, await read.SelectOneAsync<long>(SelectCached.FullId));
+        Assert.Equal(3L, await read.SelectOneAsync<long>(SelectNonCached.FullId));
+    }
+
+    [Fact]
+    public void CallerMapper_DoesNotReplaceRegisteredResultInSharedCache() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        using var session = factory.OpenReadOnlySession();
+
+        Assert.Equal(6L, session.SelectOne(SelectCached.FullId, null, reader => reader.GetInt64(0) * 2));
+        Assert.Equal(3L, session.SelectOne<long>(SelectCached.FullId));
+    }
+
+    [Fact]
+    public void DirectWrite_ForRegisteredIdInvalidatesOnCommit() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        using var read = factory.OpenReadOnlySession();
+        Assert.Equal(3L, read.SelectOne<long>(SelectCached.FullId));
+
+        using var write = factory.OpenSession();
+        Assert.Equal(1, write.ExecuteSql(InsertItem.FullId, InsertItem.SqlSource, []));
+        Assert.Equal(3L, read.SelectOne<long>(SelectCached.FullId));
+        write.Commit();
+
+        Assert.Equal(4L, read.SelectOne<long>(SelectCached.FullId));
+    }
+
+    [Fact]
+    public async Task ReadThatStartedBeforeCommit_DoesNotRepopulateInvalidatedCache() {
+        var factory = new SqlSessionFactory(CreateConfig(), _provider);
+        var interceptor = new HoldFirstReadAfterExecution();
+        factory.AddInterceptor(interceptor);
+        await using var reader = factory.OpenReadOnlySession();
+        await using var writer = factory.OpenSession();
+        await using var observer = factory.OpenReadOnlySession();
+
+        var oldRead = reader.SelectOneAsync<long>(SelectCached.FullId);
+        try {
+            await interceptor.ReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await writer.InsertAsync(InsertItem.FullId);
+            await writer.CommitAsync();
+        } finally {
+            interceptor.Resume.TrySetResult();
+        }
+
+        Assert.Equal(3L, await oldRead);
+        Assert.Equal(4L, await observer.SelectOneAsync<long>(SelectCached.FullId));
+    }
+
+    [Fact]
+    public async Task ExternalCommitInvalidation_RejectsResultFromAnEarlierRead() {
+        var configuration = CreateConfig();
+        var factory = new SqlSessionFactory(configuration, _provider);
+        var interceptor = new HoldFirstReadAfterExecution();
+        factory.AddInterceptor(interceptor);
+        await using var reader = factory.OpenReadOnlySession();
+        await using var observer = factory.OpenReadOnlySession();
+
+        var oldRead = reader.SelectOneAsync<long>(SelectCached.FullId);
+        try {
+            await interceptor.ReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await using var transaction = await _keepAlive.BeginTransactionAsync();
+            await using var writer = factory.FromExistingConnection(_keepAlive, transaction);
+            await writer.InsertAsync(InsertItem.FullId);
+            await transaction.CommitAsync();
+            configuration.InvalidateCache(CachedNs);
+        } finally {
+            interceptor.Resume.TrySetResult();
+        }
+
+        Assert.Equal(3L, await oldRead);
+        Assert.Equal(4L, await observer.SelectOneAsync<long>(SelectCached.FullId));
+    }
+
+    private sealed class HoldFirstReadAfterExecution : ISqlInterceptor {
+        public TaskCompletionSource ReadCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void BeforeExecute(InterceptorContext context) { }
+        public void AfterExecute(InterceptorContext context) { }
+        public Task BeforeExecuteAsync(InterceptorContext context, CancellationToken ct) => Task.CompletedTask;
+
+        public async Task AfterExecuteAsync(InterceptorContext context, CancellationToken ct) {
+            if (context.StatementId == SelectCached.FullId && ReadCompleted.TrySetResult()) {
+                await Resume.Task.WaitAsync(ct);
+            }
+        }
+    }
 
     [Fact]
     public void DifferentParameters_DifferentCacheKeys() {

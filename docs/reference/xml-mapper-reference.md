@@ -46,8 +46,6 @@ SELECT 쿼리를 정의한다. 단일 행 또는 여러 행 조회 모두 이 �
 | `resultType` | 조건부 | — | 결과 C# 타입명. `resultMap`과 중복 불가. 컬럼명 자동 매칭(ColumnMapper 사용) |
 | `timeout` | 아니오 | 팩토리 기본값 | Statement별 실행 타임아웃 (초). 기본값은 `NuVatisOptions.DefaultCommandTimeout` |
 
-> 캐시 적용 여부는 per-statement 속성이 아니라 namespace 레벨의 `<cache>` 요소로 제어한다.
-
 **resultMap vs resultType**
 
 | 방식 | 장점 | 단점 |
@@ -325,27 +323,9 @@ Primary Key 컬럼을 매핑한다. `result`와 동일하게 동작하지만 Ass
 
 ---
 
-## cache
+## 2차 캐시
 
-Namespace 단위 Second-Level Cache를 설정한다. 파일 최상단, 첫 번째 Statement 선언 전에 배치한다.
-
-```xml
-<cache eviction="LRU" flushInterval="600000" size="512" />
-```
-
-**속성**
-
-| 속성 | 기본값 | 설명 |
-|------|--------|------|
-| `eviction` | `LRU` | 제거 정책. `LRU` (Least Recently Used)만 지원 |
-| `flushInterval` | 없음 (수동만) | 자동 캐시 초기화 주기 (밀리초). 예: `600000` = 10분 |
-| `size` | `1024` | 캐시에 저장할 최대 항목 수 |
-
-**동작 규칙**
-
-- `<select useCache="true">` 쿼리만 캐시를 사용한다
-- 같은 Namespace에서 INSERT/UPDATE/DELETE가 실행되면 해당 Namespace 캐시가 자동 무효화된다
-- `ICacheProvider` 구현체를 교체하여 Redis 등 외부 캐시로 전환 가능하다
+자동 커밋 세션에서 프로그래밍 방식으로 등록한 `MappedStatement`의 `UseCache`를 설정한다. `NuVatisConfiguration.CacheProvider`에 공급자를 지정하고 `RegisterNamespace`로 해당 네임스페이스를 등록한다. 트랜잭션 세션은 공유 캐시를 우회한다. 외부 트랜잭션을 커밋한 호출자는 `factory.Configuration.InvalidateCache(namespaceName)`으로 변경한 네임스페이스를 무효화한다.
 
 ---
 
@@ -596,9 +576,6 @@ ORDER BY ${Column}
 <?xml version="1.0" encoding="utf-8" ?>
 <mapper namespace="MyApp.Mappers.IUserMapper">
 
-  <!-- Second-Level Cache 설정 -->
-  <cache eviction="LRU" flushInterval="600000" size="512" />
-
   <!-- SQL 재사용 조각 -->
   <sql id="userColumns">
     u.id, u.user_name, u.email, u.status, u.created_at
@@ -621,8 +598,8 @@ ORDER BY ${Column}
     <result column="p_avatar"   property="AvatarUrl" />
   </resultMap>
 
-  <!-- 단일 행 조회 (캐시 사용) -->
-  <select id="GetById" resultMap="UserResult" useCache="true">
+  <!-- 단일 행 조회 -->
+  <select id="GetById" resultMap="UserResult">
     SELECT <include refid="userColumns" />,
            p.id AS p_id, p.bio AS p_bio, p.avatar_url AS p_avatar
     FROM users u

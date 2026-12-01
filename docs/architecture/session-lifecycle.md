@@ -53,7 +53,9 @@ session.Insert("...", data);
 session.Commit();        // 명시적 Commit 필요
 ```
 
-Commit 없이 Dispose되면 자동 Rollback + 경고 로그.
+열린 트랜잭션이나 대기 중인 배치를 남긴 채 세션을 종료하면 롤백 처리와 경고 로그가 발생한다. 같은 세션에서 Commit 또는 Rollback 후 명령을 실행하면 다음 트랜잭션이 시작된다.
+
+트랜잭션 세션은 항상 현재 트랜잭션의 DB 결과를 읽는다. 반복 조회에 공유 캐시를 적용하려면 트랜잭션 밖에서 `OpenReadOnlySession()`을 사용한다. 외부에서 쓰기를 커밋한 경우 `factory.Configuration.InvalidateCache(namespaceName)`을 호출한다.
 
 ### autoCommit: true
 

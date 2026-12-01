@@ -87,6 +87,8 @@ builder.Services.AddNuVatisEntityFrameworkCore<AppDbContext>();
 ### 패턴 1: EF Core 트랜잭션을 NuVatis가 공유
 
 ```csharp
+using Microsoft.EntityFrameworkCore.Storage;
+
 public class OrderService {
     private readonly AppDbContext _context;
     private readonly ISqlSessionFactory _sessionFactory;
@@ -99,7 +101,8 @@ public class OrderService {
             await _context.SaveChangesAsync();
 
             var dbConnection = _context.Database.GetDbConnection();
-            await using var session = _sessionFactory.FromExistingConnection(dbConnection);
+            await using var session = _sessionFactory.FromExistingConnection(
+                dbConnection, transaction.GetDbTransaction());
 
             await session.InsertAsync("AuditMapper.LogAction", new {
                 Action   = "OrderCreated",
@@ -111,6 +114,8 @@ public class OrderService {
             await transaction.RollbackAsync();
             throw;
         }
+
+        _sessionFactory.Configuration.InvalidateCache("AuditMapper");
     }
 }
 ```
