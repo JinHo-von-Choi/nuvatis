@@ -57,9 +57,18 @@ jobs:
           } else {
             '${{ matrix.tfm }}'
           }
+          $failed = @()
           foreach ($framework in $frameworks) {
-            & ./.github/scripts/Invoke-UnitTests.ps1 -Framework $framework -Coverage
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            try {
+              & ./.github/scripts/Invoke-UnitTests.ps1 -Framework $framework -Coverage
+              if ($LASTEXITCODE -ne 0) { $failed += $framework }
+            } catch {
+              $failed += $framework
+              Write-Host "::error::$([string]$_)"
+            }
+          }
+          if ($failed.Count -gt 0) {
+            throw "Unit test verification failed for $($failed -join ', ')."
           }
 
       - name: Run the complex query sample on Windows

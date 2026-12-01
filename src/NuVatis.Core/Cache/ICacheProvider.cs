@@ -4,7 +4,7 @@ namespace NuVatis.Cache;
  * 2차 캐시 제공자 인터페이스.
  * Namespace 단위로 캐시를 관리한다.
  * 캐시 키에는 조회 종류, 결과 타입, SQL 구문, 파라미터, 네임스페이스 세대가 포함된다.
- * NuVatis는 예약 네임스페이스 .nuvatis.cache.generations에 문자열 값을 저장한다.
+ * NuVatis는 .nuvatis.cache.generations. 접두사가 붙은 예약 네임스페이스에 문자열 값을 저장한다.
  *
  * MemoryCacheProvider가 기본 구현이며,
  * Redis 등 외부 캐시 연동은 이 인터페이스의 추가 구현으로 확장한다.

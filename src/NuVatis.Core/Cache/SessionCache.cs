@@ -4,23 +4,30 @@ using System.Runtime.CompilerServices;
 namespace NuVatis.Cache;
 
 internal sealed class SessionCache {
-    private const string GenerationNamespace = ".nuvatis.cache.generations";
+    private const string GenerationNamespacePrefix = ".nuvatis.cache.generations.";
+    private const string GenerationKey = "generation";
+    private static readonly CacheConfig GenerationConfig = new() { Size = 1 };
     private static readonly ConditionalWeakTable<ICacheProvider, SessionCache> Providers = new();
     private readonly ConcurrentDictionary<string, NamespaceState> _namespaces = new(StringComparer.Ordinal);
 
-    private SessionCache(ICacheProvider provider) =>
-        provider.RegisterNamespace(GenerationNamespace, new CacheConfig());
-
-    internal static SessionCache For(ICacheProvider provider) => Providers.GetValue(provider, p => new(p));
+    internal static SessionCache For(ICacheProvider provider) => Providers.GetValue(provider, _ => new());
 
     internal Read? Get(ICacheProvider provider, string namespaceName, string key, out object? value) {
-        var state = _namespaces.GetOrAdd(namespaceName, _ => new());
+        value = null;
+        if (namespaceName.StartsWith(GenerationNamespacePrefix, StringComparison.Ordinal)) return null;
+
+        var state = _namespaces.GetOrAdd(namespaceName, name => new(name));
         lock (state) {
-            value = null;
             if (state.Disabled) return null;
 
-            var generation = provider.Get(GenerationNamespace, namespaceName) as string
-                             ?? AdvanceGeneration(provider, namespaceName);
+            string generation;
+            try {
+                state.EnsureRegistered(provider);
+                generation = provider.Get(state.GenerationNamespace, GenerationKey) as string
+                             ?? AdvanceGeneration(provider, state.GenerationNamespace);
+            } catch {
+                return null;
+            }
 
             // An overlapping write can only publish into the generation it originally read.
             var storageKey = $"{generation}:{key}";
@@ -30,11 +37,19 @@ internal sealed class SessionCache {
     }
 
     internal void Invalidate(ICacheProvider provider, string namespaceName) {
-        var state = _namespaces.GetOrAdd(namespaceName, _ => new());
+        if (namespaceName.StartsWith(GenerationNamespacePrefix, StringComparison.Ordinal)) return;
+
+        var state = _namespaces.GetOrAdd(namespaceName, name => new(name));
         lock (state) {
             try {
-                AdvanceGeneration(provider, namespaceName);
-                provider.Flush(namespaceName);
+                try {
+                    state.EnsureRegistered(provider);
+                    AdvanceGeneration(provider, state.GenerationNamespace);
+                } catch {
+                    provider.Flush(state.GenerationNamespace);
+                } finally {
+                    provider.Flush(namespaceName);
+                }
                 state.Disabled = false;
             } catch {
                 state.Disabled = true;
@@ -43,24 +58,38 @@ internal sealed class SessionCache {
         }
     }
 
-    private static string AdvanceGeneration(ICacheProvider provider, string namespaceName) {
+    private static string AdvanceGeneration(ICacheProvider provider, string generationNamespace) {
         var generation = Guid.NewGuid().ToString("N");
-        provider.Put(GenerationNamespace, namespaceName, generation);
+        provider.Put(generationNamespace, GenerationKey, generation);
         return generation;
     }
 
     internal readonly record struct Read(ICacheProvider Provider, NamespaceState State, string NamespaceName, string Key, string Generation) {
         internal void Put(object value) {
             lock (State) {
-                if (!State.Disabled && Provider.Get(GenerationNamespace, NamespaceName) is string generation
-                    && generation == Generation) {
-                    Provider.Put(NamespaceName, Key, value);
+                if (State.Disabled) return;
+
+                string? generation;
+                try {
+                    generation = Provider.Get(State.GenerationNamespace, GenerationKey) as string;
+                } catch {
+                    return;
                 }
+
+                if (generation == Generation) Provider.Put(NamespaceName, Key, value);
             }
         }
     }
 
-    internal sealed class NamespaceState {
+    internal sealed class NamespaceState(string namespaceName) {
+        internal string GenerationNamespace { get; } = GenerationNamespacePrefix + namespaceName;
         internal bool Disabled;
+        private bool _registered;
+
+        internal void EnsureRegistered(ICacheProvider provider) {
+            if (_registered) return;
+            provider.RegisterNamespace(GenerationNamespace, GenerationConfig);
+            _registered = true;
+        }
     }
 }

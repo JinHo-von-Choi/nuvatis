@@ -281,12 +281,13 @@ public class SecondLevelCacheTests : IDisposable {
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReadThatStartedBeforeCommit_DoesNotRepopulateInvalidatedCache(bool separateProviders) {
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ReadThatStartedBeforeCommit_DoesNotRepopulateInvalidatedCache(bool separateProviders, bool rejectPut) {
         var factory = new SqlSessionFactory(CreateConfig(), _provider);
         var writerFactory = separateProviders
-            ? new SqlSessionFactory(CreateConfig(new CacheView(_cache)), _provider)
+            ? new SqlSessionFactory(CreateConfig(new CacheView(_cache, rejectPut: rejectPut)), _provider)
             : factory;
         var interceptor = new HoldFirstReadAfterExecution();
         factory.AddInterceptor(interceptor);
@@ -337,11 +338,88 @@ public class SecondLevelCacheTests : IDisposable {
         Assert.Equal(4L, reader.SelectOne<long>(SelectCached.FullId));
     }
 
-    private sealed class CacheView(ICacheProvider cache, bool rejectFlush = false) : ICacheProvider {
+    [Fact]
+    public void SharedCacheDeletesOldResultsWhenGenerationWriteFails() {
+        var readerFactory = new SqlSessionFactory(CreateConfig(new CacheView(_cache)), _provider);
+        var writerCache = new CacheView(_cache, rejectPut: true);
+        var writerFactory = new SqlSessionFactory(CreateConfig(writerCache), _provider);
+        using var reader = readerFactory.OpenReadOnlySession();
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+
+        using var writer = writerFactory.OpenSession();
+        Assert.Equal(1, writer.Insert(InsertItem.FullId));
+        writer.Commit();
+
+        Assert.Contains(CachedNs, writerCache.FlushedNamespaces);
+        using var fallbackReader = writerFactory.OpenReadOnlySession();
+        Assert.Equal(4L, fallbackReader.SelectOne<long>(SelectCached.FullId));
+        Assert.Equal(4L, reader.SelectOne<long>(SelectCached.FullId));
+    }
+
+    [Fact]
+    public void ReservedMapperNamespaceDoesNotChangeOtherMappersCacheGeneration() {
+        var config = CreateConfig();
+        var reservedStatement = new MappedStatement {
+            Id = "Count",
+            Namespace = ".nuvatis.cache.generations." + CachedNs,
+            Type = StatementType.Select,
+            SqlSource = SelectCached.SqlSource,
+            UseCache = true
+        };
+        config.Statements.Add(reservedStatement.FullId, reservedStatement);
+        using var reader = new SqlSessionFactory(config, _provider).OpenReadOnlySession();
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+        Assert.Equal(3L, reader.SelectOne<long>(reservedStatement.FullId));
+
+        using var command = _keepAlive.CreateCommand();
+        command.CommandText = InsertItem.SqlSource;
+        Assert.Equal(1, command.ExecuteNonQuery());
+        config.InvalidateCache(reservedStatement.Namespace);
+
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+        Assert.Equal(4L, reader.SelectOne<long>(reservedStatement.FullId));
+    }
+
+    [Fact]
+    public void CachedResultSurvivesQueriesAcrossManyOtherNamespaces() {
+        var config = CreateConfig();
+        using var reader = new SqlSessionFactory(config, _provider).OpenReadOnlySession();
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+
+        for (var index = 0; index < 1024; index++) {
+            var statement = new MappedStatement {
+                Id = "Count",
+                Namespace = $"Group{index}",
+                Type = StatementType.Select,
+                SqlSource = SelectCached.SqlSource,
+                UseCache = true
+            };
+            _cache.RegisterNamespace(statement.Namespace, new CacheConfig { Size = 1 });
+            config.Statements.Add(statement.FullId, statement);
+            Assert.Equal(3L, reader.SelectOne<long>(statement.FullId));
+        }
+
+        using var command = _keepAlive.CreateCommand();
+        command.CommandText = InsertItem.SqlSource;
+        Assert.Equal(1, command.ExecuteNonQuery());
+
+        Assert.Equal(3L, reader.SelectOne<long>(SelectCached.FullId));
+        Assert.Equal(4L, reader.SelectOne<long>(SelectNonCached.FullId));
+    }
+
+    private sealed class CacheView(ICacheProvider cache, bool rejectFlush = false, bool rejectPut = false) : ICacheProvider {
+        public List<string> FlushedNamespaces { get; } = [];
+
         public object? Get(string namespace_, string cacheKey) => cache.Get(namespace_, cacheKey);
-        public void Put(string namespace_, string cacheKey, object value) => cache.Put(namespace_, cacheKey, value);
+
+        public void Put(string namespace_, string cacheKey, object value) {
+            if (rejectPut) throw new InvalidOperationException("Cache value could not be written.");
+            cache.Put(namespace_, cacheKey, value);
+        }
+
         public void Flush(string namespace_) {
             if (rejectFlush) throw new InvalidOperationException("Cached results could not be deleted.");
+            FlushedNamespaces.Add(namespace_);
             cache.Flush(namespace_);
         }
         public void RegisterNamespace(string namespace_, CacheConfig config) => cache.RegisterNamespace(namespace_, config);
