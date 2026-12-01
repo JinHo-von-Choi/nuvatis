@@ -13,26 +13,15 @@ env:
 
 jobs:
   build-and-unit-test:
-    name: Build & Unit Test / ${{ matrix.os }} / .NET ${{ matrix.dotnet }}
+    name: Build & Unit Test / ${{ matrix.os }} / ${{ matrix.tfm }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
 
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, dotnet: '6.0.x', tfm: net6.0 }
-          - { os: ubuntu-latest, dotnet: '7.0.x', tfm: net7.0 }
-          - { os: ubuntu-latest, dotnet: '8.0.x', tfm: net8.0 }
-          - { os: ubuntu-latest, dotnet: '9.0.x', tfm: net9.0 }
-          - { os: ubuntu-latest, dotnet: '10.0.x', tfm: net10.0 }
-          - { os: ubuntu-latest, dotnet: '11.0.x', tfm: net11.0 }
-          - { os: windows-latest, dotnet: '6.0.x', tfm: net6.0 }
-          - { os: windows-latest, dotnet: '7.0.x', tfm: net7.0 }
-          - { os: windows-latest, dotnet: '8.0.x', tfm: net8.0 }
-          - { os: windows-latest, dotnet: '9.0.x', tfm: net9.0 }
-          - { os: windows-latest, dotnet: '10.0.x', tfm: net10.0 }
-          - { os: windows-latest, dotnet: '11.0.x', tfm: net11.0 }
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        tfm: [net6.0, net7.0, net8.0, net9.0, net10.0, net11.0]
 
     steps:
       - uses: actions/checkout@v6
@@ -75,7 +64,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.dotnet == '10.0.x'
+        if: matrix.os == 'ubuntu-latest' && matrix.tfm == 'net10.0'
         uses: codecov/codecov-action@v5
         with:
           directory: ./TestResults
