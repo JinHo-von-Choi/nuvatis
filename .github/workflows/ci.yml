@@ -308,8 +308,9 @@ jobs:
       - name: Verify packaged mapper with .NET 8 and .NET 11 SDKs
         shell: pwsh
         run: |
-          [xml] $properties = Get-Content Directory.Build.props -Raw
-          ./.github/scripts/Test-NuGetConsumer.ps1 -PackageDirectory ./nupkg -Version $properties.Project.PropertyGroup.Version
+          $version = dotnet msbuild src/NuVatis.Core/NuVatis.Core.csproj -nologo -getProperty:PackageVersion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.github/scripts/Test-NuGetConsumer.ps1 -PackageDirectory ./nupkg -Version $version
 
       - name: Upload NuGet Packages
         uses: actions/upload-artifact@v7

@@ -50,7 +50,7 @@ try {
             ConvertTo-Json | Set-Content -LiteralPath global.json
         dotnet --version
         if ($LASTEXITCODE -ne 0) { throw "SDK $sdk is unavailable." }
-        dotnet run --project Consumer.csproj -c Release "-p:RestorePackagesPath=$work/packages" -p:UseSharedCompilation=false -- --complex-query
+        dotnet run --project Consumer.csproj -c Release --disable-build-servers "-p:RestorePackagesPath=$work/packages" -p:UseSharedCompilation=false -- --complex-query
         if ($LASTEXITCODE -ne 0) { throw "The NuGet consumer failed on SDK $sdk." }
         dotnet clean Consumer.csproj -c Release --verbosity quiet
         if ($LASTEXITCODE -ne 0) { throw "Could not clean the consumer build for SDK $sdk." }
