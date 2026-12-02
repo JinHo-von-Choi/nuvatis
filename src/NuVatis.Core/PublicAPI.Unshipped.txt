@@ -1,6 +1,1 @@
 #nullable enable
-NuVatis.Configuration.NuVatisConfiguration.InvalidateCache(string! namespaceName) -> void
-NuVatis.Session.ISqlSession.ParameterPrefix.get -> string!
-NuVatis.Session.SqlSession.ParameterPrefix.get -> string!
-NuVatis.Statement.MappedStatement.ProviderDynamicSqlBuilder.get -> System.Func<object?, string!, (string! Sql, System.Collections.Generic.List<System.Data.Common.DbParameter!>! Parameters)>?
-NuVatis.Statement.MappedStatement.ProviderDynamicSqlBuilder.init -> void

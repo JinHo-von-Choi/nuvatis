@@ -7,11 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-02
+
+### 업그레이드
+
+- 자동 커밋으로 쓰려면 `OpenSession(autoCommit: true)`를 사용한다. `OpenReadOnlySession()`은 등록된 쓰기 구문과 쓰기 메서드를 거부한다.
+- 배치에서 `<selectKey order="After">`를 쓰고 있다면 해당 INSERT를 일반 세션에서 실행한다.
+- 여러 인스턴스가 캐시를 공유한다면 업그레이드 전에 2차 캐시를 끈다. 모든 인스턴스를 업그레이드한 뒤 공유 캐시를 비우고 다시 켠다. [캐시 설정](https://jinho-von-choi.github.io/nuvatis/getting-started/configuration.html#second-level-cache)
+
 ### Fixed
 
 - 2차 캐시는 실제 SQL과 파라미터의 값·타입을 기준으로 조회를 구분한다. 캐시에서 목록을 읽을 때마다 새 목록을 반환한다. 결과가 수정 가능한 객체이거나 세션에 인터셉터가 있으면 DB에서 조회한다.
-- `selectKey`에 `Before`를 지정하면 키를 먼저 구한 뒤 그 값으로 INSERT를 준비한다. 키 속성이 없거나 값을 쓸 수 없으면 INSERT 전에 오류를 낸다. 배치에서 `After`가 필요하면 일반 세션을 사용한다.
-- `OpenReadOnlySession()`은 NuVatis의 쓰기 메서드와 등록된 쓰기 구문을 거부한다. 자동 커밋으로 쓰려면 `OpenSession(autoCommit: true)`를 사용한다.
+- `selectKey`에 `Before`를 지정하면 키를 먼저 구한 뒤 그 값으로 INSERT를 준비한다. 키 속성이 없거나 값을 쓸 수 없으면 INSERT 전에 오류를 낸다.
+- 배치 명령을 세션의 트랜잭션에 넣고, 생성 매퍼에서 Oracle 파라미터에 `:` 접두사를 붙인다.
 - `SelectStream`은 실행 중 생긴 오류를 종료 인터셉터에 전달한다.
 - `ResultMapper`는 `LEFT JOIN`에서 자식이 없는 행을 건너뛴다. 한 부모의 같은 목록에서 자식 ID가 반복되면 한 번만 추가한다.
 - QueryBuilder는 조인에서 별칭이 붙은 컬럼을 `별칭.컬럼`으로 출력한다. Oracle SQL에서는 테이블 별칭 앞의 `AS`를 생략한다.
@@ -21,9 +29,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 외부 트랜잭션에서 데이터를 바꾼 뒤 `NuVatisConfiguration.InvalidateCache(namespaceName)`으로 해당 캐시를 비울 수 있다.
+- `ISqlSession.ParameterPrefix`는 현재 DB 공급자의 파라미터 접두사를 반환한다. `MappedStatement.ProviderDynamicSqlBuilder`는 이 접두사를 받아 동적 SQL을 만든다.
 - 주간 Oracle Free 통합 테스트와 Windows 복합 쿼리 벤치마크 보고서를 추가했다.
 - `.gitattributes`로 텍스트 파일의 줄 끝을 LF로 고정하고, LF와 CRLF 매퍼가 같은 SQL을 만드는지 검사한다.
-- [Docker 없이 테스트하는 방법](docs/troubleshooting.md)을 추가했다.
+- [Docker 없이 테스트하는 방법](https://jinho-von-choi.github.io/nuvatis/troubleshooting.html)을 추가했다.
+
+### Changed
+
+- MySqlConnector를 2.6.1로 올렸다. .NET 8 이상에서 사용하는 Microsoft.Data.SqlClient는 7.0.1로 올렸다. .NET 6·7은 5.2.3을 사용한다.
+
+### Security
+
+- SourceLink를 10.0.111로 올렸다. 이 버전은 `Microsoft.Build.Tasks.Git`의 정보 노출 문제를 수정한다. [Microsoft 보안 권고](https://github.com/advisories/GHSA-23fw-v26w-5fgq)
 
 ## [2.8.0] - 2026-10-04
 
@@ -576,16 +594,17 @@ public static class TableRef {
 
 | Package | Version |
 |---------|---------|
-| NuVatis.Core | 2.6.0 |
-| NuVatis.Generators | 2.6.0 |
-| NuVatis.PostgreSql | 2.6.0 |
-| NuVatis.MySql | 2.6.0 |
-| NuVatis.SqlServer | 2.6.0 |
-| NuVatis.Sqlite | 2.6.0 |
-| NuVatis.Oracle | 2.6.0 |
-| NuVatis.QueryBuilder | 2.6.0 |
-| NuVatis.Extensions.DependencyInjection | 2.6.0 |
-| NuVatis.Extensions.OpenTelemetry | 2.6.0 |
-| NuVatis.Extensions.EntityFrameworkCore | 2.6.0 |
-| NuVatis.Extensions.Aspire | 2.6.0 |
-| NuVatis.Testing | 2.6.0 |
+| NuVatis.Core | 2.9.0 |
+| NuVatis.Generators | 2.9.0 |
+| NuVatis.PostgreSql | 2.9.0 |
+| NuVatis.MySql | 2.9.0 |
+| NuVatis.SqlServer | 2.9.0 |
+| NuVatis.Sqlite | 2.9.0 |
+| NuVatis.Oracle | 2.9.0 |
+| NuVatis.QueryBuilder | 2.9.0 |
+| NuVatis.QueryBuilder.Tools | 2.9.0 |
+| NuVatis.Extensions.DependencyInjection | 2.9.0 |
+| NuVatis.Extensions.OpenTelemetry | 2.9.0 |
+| NuVatis.Extensions.EntityFrameworkCore | 2.9.0 |
+| NuVatis.Extensions.Aspire | 2.9.0 |
+| NuVatis.Testing | 2.9.0 |
